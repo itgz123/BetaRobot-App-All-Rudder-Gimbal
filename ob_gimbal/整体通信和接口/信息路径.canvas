@@ -1,0 +1,18 @@
+{
+	"nodes":[
+		{"id":"980a5cd03cc608ac","type":"file","file":"整体通信和接口/shoot.md","x":460,"y":-141,"width":400,"height":400},
+		{"id":"5e2b57381da4f201","type":"file","file":"整体通信和接口/chassis.md","x":-180,"y":340,"width":400,"height":400},
+		{"id":"71b67c97bb7252ca","type":"file","file":"整体通信和接口/visual.md","x":-180,"y":-480,"width":400,"height":180},
+		{"id":"efe7f515c86a38e8","type":"file","file":"整体通信和接口/gimbal.md","x":-680,"y":-141,"width":400,"height":400},
+		{"id":"0a141f4b3a42b197","type":"file","file":"整体通信和接口/cmd.md","x":-180,"y":-141,"width":400,"height":400}
+	],
+	"edges":[
+		{"id":"be626925deabfd73","fromNode":"0a141f4b3a42b197","fromSide":"bottom","toNode":"5e2b57381da4f201","toSide":"top","fromEnd":"arrow"},
+		{"id":"8d8e2b134f5592b3","fromNode":"0a141f4b3a42b197","fromSide":"right","toNode":"980a5cd03cc608ac","toSide":"left"},
+		{"id":"0118b0819ec963a6","fromNode":"0a141f4b3a42b197","fromSide":"left","toNode":"efe7f515c86a38e8","toSide":"right"},
+		{"id":"e8571c532763f593","fromNode":"0a141f4b3a42b197","fromSide":"top","toNode":"71b67c97bb7252ca","toSide":"bottom"},
+		{"id":"354e29aae8bdc206","fromNode":"980a5cd03cc608ac","fromSide":"left","toNode":"0a141f4b3a42b197","toSide":"right"},
+		{"id":"7f2c79c97a05aead","fromNode":"efe7f515c86a38e8","fromSide":"right","toNode":"0a141f4b3a42b197","toSide":"left"},
+		{"id":"d787dd64f27526d5","fromNode":"71b67c97bb7252ca","fromSide":"bottom","toNode":"0a141f4b3a42b197","toSide":"top"}
+	]
+}
