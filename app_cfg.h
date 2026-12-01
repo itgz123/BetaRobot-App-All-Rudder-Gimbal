@@ -9,7 +9,7 @@
 #define __APP_CFG_H
 
 /* 锁定 BetaRobot 主仓库版本；未定义或版本不匹配时 BetaRobot_version.h 会 #error */
-#define APP_LOCKED_BETAROBOT_VERSION 20261102133833
+#define APP_LOCKED_BETAROBOT_VERSION 20261201100338
 #include "BetaRobot_version.h"
 
 #include "bsp_map.h"
@@ -35,15 +35,20 @@
 #define BSP_CAN_LIST_LUT_USED // CAN 接收中断标准 ID LIST 模式按 ID 查表加速
 
 /* ---- 控制与算法库 ---- */
-#define LIB_FSM_TABLE_USED // 表驱动状态机
-#define LIB_MUSIC_USED     // 音频脉冲数组（报警音效，drv_buzzer_simple 依赖）
+#define LIB_FSM_TABLE_USED  // 表驱动状态机
+#define LIB_MUSIC_USED      // 音频脉冲数组（报警音效，drv_buzzer_simple 依赖）
+#define LIB_CRC_USED        // 软件 CRC 计算（comm 协议 PROTO_EXT / PROTO_VISUAL 依赖）
+#define LIB_CRC_TABLES_USED // CRC 常用算法 Flash 表（协议 CRC8 查表加速）
+#define LIB_HAMMING_USED    // 汉明码纠错（PROTO_EXT 的扩展缩短 SECDED 依赖）
 
 /* ---- 驱动 ---- */
 #define DRV_BUZZER_USED // 蜂鸣器驱动（报警与音乐仲裁）
+#define DRV_SBUS_USED
 
 /* ---- 通信与系统服务 ---- */
-#define DAEMON_USED // Daemon 看门狗
-#define VOFA_USED   // VOFA+ JustFloat 遥测
+#define DAEMON_USED   // Daemon 看门狗
+#define VOFA_USED     // VOFA+ JustFloat 遥测
+#define DRV_COMM_USED // 通用通信框架（媒体 + 协议）：底盘 CAN、视觉 USB
 
 /* ---- 日志 ---- */
 #define BSP_LOG_USED // 日志输出（还需下方 LOG_UART）
@@ -58,17 +63,12 @@
 #define DEVELOPMENT_BOARD DM_MC02
 #define HAL_CONFIG_NAME DM_MC02
 
-#if DEVELOPMENT_BOARD == DM_MC02
-#define VOFA_UART UART_1
-// #define LOG_UART UART_7
-// #define TERMINAL_LITE_UART UART_10
+#define VOFA_UART UART_10
 
 /*============================================
  *              其他参数
  *============================================*/
 #define LIB_MATH_TRIG_LUT_SPEED 1 // 0=四分之一表(省flash/象限映射) 1=2π全周期表(无象限映射/更快)
 #define LIB_MATH_TRIG_LUT_PREC 3  // 0=低 1=中 2=高 3=满精度(误差<ε=2^-23)
-
-#endif // DEVELOPMENT_BOARD == DM_MC02
 
 #endif // __APP_CFG_H

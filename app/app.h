@@ -11,18 +11,6 @@ void function_in_main_c(void);
 extern BuzzerInstance g_buzzer;
 
 /*============================================
- *              机器人状态机模式
- *   （全 app 通用：cmd / gimbal / 底盘云台链路都以此为控制状态码）
- *============================================*/
-typedef enum : uint8_t
-{
-    ROBOT_MODE_STOP = 0,
-    ROBOT_MODE_NORMAL = 1,
-    ROBOT_MODE_GYRO = 2,
-    ROBOT_MODE_HOLE = 3,
-} robot_mode;
-
-/*============================================
  *              链路接口（按需 include）
  *   本文件只放全 app 通用内容；各条链路的队列句柄与数据结构
  *   分列于同目录 app_cmd_<对端>.h，用到的 .c 自己 include：

@@ -1,7 +1,6 @@
 #ifndef __APP_CMD_GIMBAL_H
 #define __APP_CMD_GIMBAL_H
 
-#include "app.h"          /* robot_mode（cmd2gimbal_data_t 的状态码字段） */
 #include "bsp_freertos.h" /* QueueHandle_t */
 
 /*============================================
@@ -22,7 +21,12 @@ typedef enum : uint8_t
     GIMBAL_STATE_FALLING_e = 3, // 倒下中（目标倒下、机构还没落到位）
     GIMBAL_STATE_LYING_e = 4,   // 倒下
 } gimbal_state_e;
-
+typedef enum : uint8_t
+{
+    GIMBAL_MODE_STOP = 0,
+    GIMBAL_MODE_STAND,
+    GIMBAL_MODE_HOLE,
+} gimbal_mode;
 /*============================================
  *              结构体
  *============================================*/
@@ -44,13 +48,13 @@ typedef struct
 
 typedef struct
 {
-    robot_mode mode; // 状态机
-    float pitch_x;   // pitch轴设定位置
-    float pitch_v;   // pitch轴设定速度
-    float pitch_a;   // pitch轴设定加速度
-    float yaw_x;     // yaw轴设定位置
-    float yaw_v;     // yaw轴设定速度
-    float yaw_a;     // yaw轴设定加速度
+    gimbal_mode mode; // 状态机
+    float pitch_x;    // pitch轴设定位置
+    float pitch_v;    // pitch轴设定速度
+    float pitch_a;    // pitch轴设定加速度
+    float yaw_x;      // yaw轴设定位置
+    float yaw_v;      // yaw轴设定速度
+    float yaw_a;      // yaw轴设定加速度
 } cmd2gimbal_data_t;
 
 #endif // !__APP_CMD_GIMBAL_H
