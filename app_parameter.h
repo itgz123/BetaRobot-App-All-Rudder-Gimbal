@@ -13,6 +13,7 @@
 
 #include "robot_def.h" /* 机械/硬件常数（chassis_gimbal_offset、FS_SBUS 通道范围） */
 #include "bsp_map.h"   /* BoardCAN_e 等板级枚举（电机 CAN 总线） */
+#include "lib_math.h"
 
 /*============================================
  *              云台（app_cmd 规划 / app_gimbal 执行）
@@ -60,16 +61,51 @@
 /*============================================
  *              三轴轴控（axis_pid_lite）
  *============================================*/
-/* ⚠ 本阶段（零力矩调试）：三轴 stage 全部 AXIS_LITE_STAGE_FIXED_TORQUE 且重力矩 = 0
- *   ⇒ 轴控输出恒 0，整机不出力，只验证数据链与目标值。
- *   进入闭环时：pitchup / yaw 改 AXIS_LITE_STAGE_NORMAL，并按实车重新整定下面的
- *   重力/惯量/PID（括号里是参考车 half_rudder_gimbal 的起点值）。 */
+#define VOFA_GIMBAL_AXIS 1 // 1:pitchup,2:yaw
+#if VOFA_GIMBAL_AXIS == 0
+#define PITCH_VOFA_ENABLE 0
+#define PITCH_VOFA_BASE_CH 0
+#define PITCH_VOFA_POS_BASE_CH 0
+#define PITCH_VOFA_VEL_BASE_CH 0
+#define YAW_VOFA_ENABLE 0
+#define YAW_VOFA_BASE_CH 0
+#define YAW_VOFA_POS_BASE_CH 0
+#define YAW_VOFA_VEL_BASE_CH 0
+#elif VOFA_GIMBAL_AXIS == 1
+#define PITCH_VOFA_ENABLE 1
+#define PITCH_VOFA_BASE_CH 1
+#define PITCH_VOFA_POS_BASE_CH 13
+#define PITCH_VOFA_VEL_BASE_CH 19
+#define YAW_VOFA_ENABLE 0
+#define YAW_VOFA_BASE_CH 0
+#define YAW_VOFA_POS_BASE_CH 0
+#define YAW_VOFA_VEL_BASE_CH 0
+#elif VOFA_GIMBAL_AXIS == 2
+#define PITCH_VOFA_ENABLE 0
+#define PITCH_VOFA_BASE_CH 0
+#define PITCH_VOFA_POS_BASE_CH 0
+#define PITCH_VOFA_VEL_BASE_CH 0
+#define YAW_VOFA_ENABLE 1
+#define YAW_VOFA_BASE_CH 1
+#define YAW_VOFA_POS_BASE_CH 13
+#define YAW_VOFA_VEL_BASE_CH 19
+#endif
+
+/* 三轴阶段：pitchdown 用 FIXED_TORQUE + app 层速度环（老代码同款），
+ *   pitchup 现在是 TUNE（正弦激励整定位置/速度环 PID，正弦参数见 PITCHUP_TUNE_*），
+ *   yaw 仍 FIXED_TORQUE（零力矩）。整定完 pitchup 后改 AXIS_LITE_STAGE_NORMAL。 */
 #define GIMBAL_AXIS_DELAY_MS 5000    // 轴控启动延时 (ms)：上电先静置
 #define GIMBAL_ENABLE_RESEND_MS 100u // DM 使能命令重发周期 (ms)：电机晚于 STM 上电时也能进 MIT 模式
 
-// 上 pitch（本阶段 FIXED_TORQUE；闭环时 NORMAL 串级：位置环输出速度设定，速度环输出力矩）
-#define PITCHUP_AXIS_GRAVITY 0.0f // 本阶段 0（老代码整定 0.389）
-#define PITCHUP_AXIS_INERTIA 0.012f
+// 上 pitch（TUNE 整定中；正定完改 NORMAL：位置环输出速度设定，速度环输出力矩）
+#define PITCHUP_AXIS_STAGE AXIS_LITE_STAGE_TUNE
+/* TUNE 阶段正弦激励（绕延时结束时的实际位置摆动）：
+ *   freq ≲ 位置环带宽的 1/3；幅值别超过机械许用范围的一半 */
+// 装车后需要重调
+#define PITCHUP_TUNE_FREQ_HZ 2.0f   // 正弦频率 (Hz)
+#define PITCHUP_TUNE_AMP_RAD 0.2f   // 正弦幅值 (rad)
+#define PITCHUP_AXIS_GRAVITY -0.15f // 当前上pitch只装了一部分，重力是反的
+#define PITCHUP_AXIS_INERTIA 0.009f
 #define PITCHUP_POS_KP 25.0f
 #define PITCHUP_VEL_KP 0.55f
 #define PITCHUP_VEL_KI 2.0f
@@ -80,10 +116,12 @@
  *   前馈 = 本值 × cos(连杆世界系角)，世界系角 = 关节位置线性映射到 34.053°~73.731°
  *   （robot_def.h 的 pitchdown_link_angle_min/max）再减基座 pitch（IMU 的 base_pitch）。
  * 轴控里的 gravity 置 0 —— 模型改在 app 层算，因为要用基座姿态。 */
+#define PITCHDOWN_AXIS_STAGE AXIS_LITE_STAGE_FIXED_TORQUE
 #define PITCHDOWN_AXIS_GRAVITY 2.0f
 #define PITCHDOWN_AXIS_INERTIA 0.0f
 
 // yaw（本阶段 FIXED_TORQUE；闭环时 NORMAL 串级，环绕轴误差归一化到 ±π）
+#define YAW_AXIS_STAGE AXIS_LITE_STAGE_FIXED_TORQUE
 #define YAW_AXIS_GRAVITY 0.0f // yaw 无重力
 #define YAW_AXIS_INERTIA 0.015f
 #define YAW_POS_KP 4.0f
@@ -96,8 +134,8 @@
  *============================================*/
 /* 到位判据：下 pitch 距端点的距离 (rad)。立起端紧一点，倒下端松一点
  * （倒下由速度环驱动、到点后只剩重力前馈，实际常停在 min 上方）。 */
-#define GIMBAL_POSTURE_STAND_EPS 0.10f
-#define GIMBAL_POSTURE_LYE_EPS 0.20f
+#define GIMBAL_POSTURE_STAND_EPS DEG_TO_RAD(5)
+#define GIMBAL_POSTURE_LYE_EPS DEG_TO_RAD(5)
 
 /* 姿态过渡角速度 (rad/s)：下 pitch 的速度环给定；上 pitch 位置设定的限速与前馈 */
 #define GIMBAL_POSTURE_SLEW_RATE 2.0f
@@ -120,13 +158,13 @@
  * 现在先调下 pitch ⇒ 只放开 pitchdown；pitchup / yaw 仍为 0（零力矩，不影响调试）。
  * 下 pitch 上限取 DM 扭矩量程，调好后再收紧。 */
 #define GIMBAL_PITCHDOWN_TORQUE_MAX 10.0f
-#define GIMBAL_PITCHUP_TORQUE_MAX 0.0f
+#define GIMBAL_PITCHUP_TORQUE_MAX 10.0f
 #define GIMBAL_YAW_TORQUE_MAX 0.0f
 
 /* VOFA 调试输出开关：1 = AppGimbalRun 每拍写 CH1~CH25 并发一帧。
  * 通道表见 app_gimbal.c 末尾。⚠ 全工程同一时刻只能有一个 VOFA 发送者，
  * 本开关打开时 lib_motor / axis_pid_lite / BMI088 的 vofa_enable 必须为 0。 */
-#define GIMBAL_VOFA_ENABLE 1
+#define GIMBAL_VOFA_ENABLE 0
 
 /*============================================
  *              底盘（app_cmd 下发）
