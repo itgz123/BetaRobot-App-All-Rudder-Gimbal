@@ -28,6 +28,7 @@
 #define LIB_FORMAT_USED          // 快速格式化（零除法整数转换，bsp_log 依赖）
 
 /* ---- 外设 ---- */
+#define BSP_GPIO_USED         // GPIO 管理 + EXTI（BMI088 片选 / DRDY 中断）
 #define BSP_SPI_USED          // SPI（BMI088 / LCD）
 #define BSP_TIM_USED          // 定时器（PWM / 编码器）
 #define BSP_USART_USED        // 串口（SBUS / VOFA / 日志 / 视觉）
@@ -35,15 +36,23 @@
 #define BSP_CAN_LIST_LUT_USED // CAN 接收中断标准 ID LIST 模式按 ID 查表加速
 
 /* ---- 控制与算法库 ---- */
-#define LIB_FSM_TABLE_USED  // 表驱动状态机
-#define LIB_MUSIC_USED      // 音频脉冲数组（报警音效，drv_buzzer_simple 依赖）
-#define LIB_CRC_USED        // 软件 CRC 计算（comm 协议 PROTO_EXT / PROTO_VISUAL 依赖）
-#define LIB_CRC_TABLES_USED // CRC 常用算法 Flash 表（协议 CRC8 查表加速）
-#define LIB_HAMMING_USED    // 汉明码纠错（PROTO_EXT 的扩展缩短 SECDED 依赖）
+#define LIB_FSM_TABLE_USED     // 表驱动状态机
+#define LIB_MUSIC_USED         // 音频脉冲数组（报警音效，drv_buzzer_simple 依赖）
+#define LIB_CRC_USED           // 软件 CRC 计算（comm 协议 PROTO_EXT / PROTO_VISUAL 依赖）
+#define LIB_CRC_TABLES_USED    // CRC 常用算法 Flash 表（协议 CRC8 查表加速）
+#define LIB_HAMMING_USED       // 汉明码纠错（PROTO_EXT 的扩展缩短 SECDED 依赖）
+#define LIB_PID_USED           // PID 控制器（lib_motor / axis_pid_lite 依赖）
+#define LIB_LKF_USED           // 通用卡尔曼滤波（BMI088 姿态融合依赖）
+#define LIB_MOTOR_USED         // 三级级联 PID + 反馈后处理（云台三轴控制核）
+#define LIB_AXIS_PID_LITE_USED // 单轴位置+速度串级 PID 关节控制（云台三轴轴控）
+#define LIB_IMU_TRANSFORM_USED // IMU 系 → 目标系变换 + 加速度计杆臂补偿（云台基座系）
 
 /* ---- 驱动 ---- */
-#define DRV_BUZZER_USED // 蜂鸣器驱动（报警与音乐仲裁）
-#define DRV_SBUS_USED
+#define DRV_BUZZER_USED           // 蜂鸣器驱动（报警与音乐仲裁）
+#define DRV_SBUS_USED             // SBUS 遥控器
+#define DRV_DMMOTOR_USED          // DM 电机（纯协议驱动，云台三轴）
+#define DRV_BMI088_USED           // BMI088 IMU 驱动
+#define DRVLIB_BMI088_KALMAN_USED // BMI088 通信 + 线性卡尔曼姿态
 
 /* ---- 通信与系统服务 ---- */
 #define DAEMON_USED   // Daemon 看门狗

@@ -108,6 +108,11 @@ static float cmd_chassis_vy_channel = 0.0f;   // 底盘左右
  * 依赖 send_gimbal 先于 send_chassis 调用：两者同拍，读到的就是本拍的指令。 */
 static float cmd_gimbal_yaw_rate_cmd = 0.0f;
 
+/* 云台反馈是否已收到过：未收到时 gimbal2cmd 里的 yaw_motor_position 是 0，
+ * 而机械零位偏置 = chassis_gimbal_offset（1.762 rad），直接相减会得到错误的 θ。
+ * 未收到反馈时按 θ = 0（云台指向 = 底盘前进方向）处理。 */
+static uint8_t cmd_gimbal_fb_valid = 0;
+
 /*============================================
  *              工具函数
  *============================================*/
@@ -167,7 +172,8 @@ static void ChassisRecvOnFrame(const uint8_t *payload)
  * TODO 视觉 / refer / shoot 接入后在这里补它们的反馈读取。 */
 static void feedback_update(void)
 {
-    xQueueReceive(gimbal2cmd_queue_handle, &cmd_gimbal2cmd_data, 0);
+    if (xQueueReceive(gimbal2cmd_queue_handle, &cmd_gimbal2cmd_data, 0) == pdTRUE)
+        cmd_gimbal_fb_valid = 1;
 }
 
 /*======== 输入层：各控制源 → 全局变量 =========*/
@@ -241,24 +247,28 @@ static void send_gimbal(void)
     cmd_cmd2gimbal_data.yaw_v = 0.0f;
     cmd_cmd2gimbal_data.yaw_a = 0.0f;
 
-    /* 规划器位置累加器为开环累加（不读反馈），失能期间每拍用当前反馈播种：
-     * 使能首拍目标 = 当前实际位置，不突变（不依赖恰好抓到使能那一帧，
-     * 遥控掉线恢复也自然覆盖）。
+    /* 规划器位置累加器为开环累加（不读反馈）。以下情况把 **pitch** 累加器播种到 0
+     * （0 = 上 pitch 水平，即"站立"基准）：
+     *   ① 失能：使能首拍目标就是 0，不沿用失能前的旧目标；
+     *   ② 过洞：洞态/倒下过程中上 pitch 由 gimbal 自己按位姿斜坡驱动，cmd 不跟摇杆，
+     *      目标归零 —— 这样"过洞 → 重新站立"时炮管目标自然回到 0。
+     * yaw 仍按失能播种（环绕轴，用实测世界系航向锚定）。
      * TODO 过洞档的摩擦轮降速放行（gimbal_mode_effective）等 shoot 链路接入后补。 */
     const uint8_t seed_position = (CHASSIS_MODE_STOP == cmd_mode) ? 1u : 0u;
+    const uint8_t pitch_seed_zero = (CHASSIS_MODE_STOP == cmd_mode) || (CHASSIS_MODE_HOLE == cmd_mode);
 
     PlannerInput_s in = {0}; // 值初始化，避免漏赋值字段（尤其 seed）
     PlannerOutput_s out;
 
-    /* pitch：摇杆 -1~1 → 目标速度 → 规划器。
-     * 摇杆取反：世界系正方向（低头）与原内部坐标"向上为正"相反，保持手感不变。
-     * 过洞档不累加 pitch（洞态/倒下过程中上 pitch 由 gimbal 自己按位姿斜坡驱动），
-     * 目标速度给 0，累加器停在原处。 */
-    in.seed = seed_position;
-    in.current_position = cmd_gimbal2cmd_data.pitch_position;
+    /* pitch：摇杆 -1~1 → 目标速度 → 规划器，输出 pitch_x（rad，正 = 抬升，0 = 上 pitch 水平）。
+     * 摇杆向上推 = pitch_x 增加（实测：原来的取反是反的，已去掉）。
+     * 机械限位见 AppCmdInit 的规划器配置：pos_limit = [PITCH_POS_LIMIT_MIN, PITCH_POS_LIMIT_MAX]
+     * （上 pitch 相对水平可动范围，来自 robot_def.h）。 */
+    in.seed = pitch_seed_zero;
+    in.current_position = 0.0f; // 播种基准：0 = 上 pitch 水平
     in.current_speed = cmd_gimbal2cmd_data.pitch_vel;
     in.current_acceleration = 0.0f; // 电机无加速度反馈
-    in.target_cmd = (CHASSIS_MODE_HOLE == cmd_mode) ? 0.0f : -channel_deadzone(cmd_gimbal_pitch_channel);
+    in.target_cmd = pitch_seed_zero ? 0.0f : channel_deadzone(cmd_gimbal_pitch_channel);
     PlannerCalculate(&pitch_planner, &in, &out);
     cmd_cmd2gimbal_data.pitch_x = out.position;
     cmd_cmd2gimbal_data.pitch_v = out.speed;
@@ -266,6 +276,7 @@ static void send_gimbal(void)
 
     // yaw：环绕模式（无限旋转）。累加器以 IMU 世界系航向为锚点（播种拍），开环累加
     // 天然就是"锁世界系航向"：底盘被推动/自转不会改变目标，云台反向补偿。
+    in.seed = seed_position;
     in.current_position = cmd_gimbal2cmd_data.yaw_position;
     in.current_speed = cmd_gimbal2cmd_data.yaw_vel;
     in.current_acceleration = 0.0f;
@@ -316,10 +327,12 @@ static void send_chassis(void)
     }
 
     /* 云台指向相对底盘前进方向的真实夹角 θ (rad)，逆时针为正：
-     * yaw 关节角 − 机械零位偏置（装配零位与"云台指向 = 底盘前进方向"对不齐）。
+     * yaw 关节角 − 机械零位偏置（装配零位与"云台指向 = 底盘前进方向"对不齐；
+     * 实测对正时 yaw 原始位置 = 1.762 rad，见 robot_def.h 的 chassis_gimbal_offset）。
+     * 云台反馈还没到时不能相减（会把 0 当成对正位置），按 θ = 0 处理。
      * TODO 本车 yaw 电机在底盘板上，这里先取 gimbal2cmd 回传的 yaw_motor_position；
      *      若后续改由底盘侧回传 θ，换数据源即可，旋转/前馈公式不变。 */
-    const float theta = Lib_Math_WrapAngleNegPIToPI(cmd_gimbal2cmd_data.yaw_motor_position - chassis_gimbal_offset);
+    const float theta = cmd_gimbal_fb_valid ? Lib_Math_WrapAngleNegPIToPI(cmd_gimbal2cmd_data.yaw_motor_position - chassis_gimbal_offset) : 0.0f;
     /* 摇杆向量专用角：把 θ 外推到「底盘真正执行本拍车体系速度」的时刻。
      * gyro 档云台锁世界系航向、底盘以实测 w 逆时针自转 ⇒ dθ/dt = -w。 */
     const float theta_vec = Lib_Math_WrapAngleNegPIToPI(theta - chassis_vec_theta_delay_s * chassis2gimbal_data.w);
@@ -368,13 +381,14 @@ void AppCmdInit(void)
     BSP_ASSERT_APP_CALL(SBUSConfig(&sbus_inst, &sbus_cfg));
 
     /* 初始化规划器（位置模式/位置范围/最大速度/最大加速度）。
-     * pitch：cmd 侧先按连续模式累加（不做机械限位）—— 全舵云台的限位与干涉是
-     *   上/下 pitch 的联合约束，且随下 pitch 位姿变化，交由 gimbal 侧按关节角限幅，
-     *   cmd 只保证指令连续（TODO 若后续把限位固化到 cmd，改成 PLANNER_POS_LIMITED）。 */
+     * pitch：限幅模式，范围取 robot_def.h 的上 pitch 相对水平机械限位：
+     *   pitch_x 正 = 抬升、0 = 上 pitch 水平，故 pos_limit = [PITCH_POS_LIMIT_MIN, PITCH_POS_LIMIT_MAX]
+     *   （PITCH_POS_LIMIT_MIN 是负的最大俯角、MAX 是正的最大仰角）。
+     *   下 pitch 姿态变化带来的可达范围收窄由 gimbal 侧按位姿再限一次。 */
     Planner_Init_Config_s pitch_cfg = {
-        .position_mode = PLANNER_POS_CONTINUOUS,
-        .pos_limit_min = 0.0f,
-        .pos_limit_max = 0.0f,
+        .position_mode = PLANNER_POS_LIMITED,
+        .pos_limit_min = PITCH_POS_LIMIT_MIN,
+        .pos_limit_max = PITCH_POS_LIMIT_MAX,
         .max_speed = pitch_speed,
         .max_acc = pitch_acceleration,
     };

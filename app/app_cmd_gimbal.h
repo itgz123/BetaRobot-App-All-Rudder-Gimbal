@@ -33,12 +33,13 @@ typedef enum : uint8_t
 /* 云台→cmd 反馈（队列，不上线，无需字节对齐）。
  * yaw 有两套反馈，坐标系不同，别混用：
  *   yaw_position / yaw_vel —— IMU 世界系航向（rad, rad/s）
- *   yaw_motor_*            —— yaw 电机编码器的关节角/角速度（云台相对底盘） */
+ *   yaw_motor_*            —— yaw 电机编码器的关节角/角速度（云台相对底盘）
+ * pitch 与 cmd2gimbal 的 pitch_x 同坐标系：**向上为正，0 = 世界水平**（正 = 抬升）。 */
 typedef struct
 {
     gimbal_state_e state;      // 云台实际姿态
-    float pitch_position;      // pitch轴当前反馈位置 (rad)
-    float pitch_vel;           // pitch轴当前反馈速度 (rad/s)
+    float pitch_position;      // 上pitch世界系指向 (rad)，向上为正（0 = 世界水平）
+    float pitch_vel;           // 上pitch世界系角速度 (rad/s)，向上为正
     float yaw_position;        // yaw轴当前世界系航向 (rad)
     float yaw_vel;             // yaw轴当前世界系航向角速度 (rad/s)
     float pitch_down_position; // 下pitch轴当前反馈位置 (rad)
@@ -49,12 +50,12 @@ typedef struct
 typedef struct
 {
     gimbal_mode mode; // 状态机
-    float pitch_x;    // pitch轴设定位置
-    float pitch_v;    // pitch轴设定速度
-    float pitch_a;    // pitch轴设定加速度
-    float yaw_x;      // yaw轴设定位置
-    float yaw_v;      // yaw轴设定速度
-    float yaw_a;      // yaw轴设定加速度
+    float pitch_x;    // 上pitch设定位置 (rad)，向上为正（0 = 世界水平）
+    float pitch_v;    // 上pitch设定速度 (rad/s)，向上为正
+    float pitch_a;    // 上pitch设定加速度 (rad/s²)，向上为正
+    float yaw_x;      // yaw轴设定位置 (rad，世界系)
+    float yaw_v;      // yaw轴设定速度 (rad/s，世界系)
+    float yaw_a;      // yaw轴设定加速度 (rad/s²，世界系)
 } cmd2gimbal_data_t;
 
 #endif // !__APP_CMD_GIMBAL_H

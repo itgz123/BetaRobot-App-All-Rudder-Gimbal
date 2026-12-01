@@ -12,6 +12,7 @@
 #define __APP_PARAMETER_H
 
 #include "robot_def.h" /* 机械/硬件常数（chassis_gimbal_offset、FS_SBUS 通道范围） */
+#include "bsp_map.h"   /* BoardCAN_e 等板级枚举（电机 CAN 总线） */
 
 /*============================================
  *              云台（app_cmd 规划 / app_gimbal 执行）
@@ -22,6 +23,104 @@
 #define pitch_acceleration 10.0f
 #define yaw_speed 3.0f
 #define yaw_acceleration 10.0f
+
+/*============================================
+ *              云台电机（DM4310 / 4310P）
+ *============================================*/
+/* CAN 总线与 ID：必须与 DM 调试助手（上位机）里的设置一致。
+ * TODO 全舵云台实车接线确认后改这里（当前按参考车 half_rudder_gimbal 的分配）。 */
+#define PITCHDOWN_MOTOR_CAN CAN_3 // 下 pitch
+#define PITCHDOWN_MOTOR_CAN_ID 0x002
+#define PITCHDOWN_MOTOR_MASTER_ID 0x012
+#define PITCHUP_MOTOR_CAN CAN_3 // 上 pitch
+#define PITCHUP_MOTOR_CAN_ID 0x003
+#define PITCHUP_MOTOR_MASTER_ID 0x013
+#define YAW_MOTOR_CAN CAN_2 // yaw
+#define YAW_MOTOR_CAN_ID 0x001
+#define YAW_MOTOR_MASTER_ID 0x011
+
+/* DM 协议量程：必须与 DM 调试助手一致（助手改了这里也要同步改） */
+#define GIMBAL_DM_POS_MAX (3.14159265f) // 位置 ±π (rad)
+#define GIMBAL_DM_VEL_RANGE (30.0f)     // 速度 ±30 rad/s
+#define GIMBAL_DM_T_RANGE (10.0f)       // 扭矩 ±10 Nm
+
+/* DM 链路：daemon 喂狗阈值 / CAN 发送超时 (ms) */
+#define GIMBAL_DM_DAEMON_RELOAD_MS 100
+#define GIMBAL_DM_CAN_TIMEOUT_MS 1
+
+/*============================================
+ *              三轴控制核（lib_motor 反馈后处理）
+ *============================================*/
+/* 速度低通 RC (s)：DM 内部测速在静止时有 ±0.04 rad/s 的 Nyquist 抖动，
+ * 一阶 RC 只压一半，再串 2 点滑动平均把该分量消掉。TODO 实车整定 */
+#define GIMBAL_CTRL_LPF_RC 0.004f
+#define GIMBAL_CTRL_DT_MAX_S 0.01f    // 单帧 dt 上限 (s)
+#define GIMBAL_CTRL_SPEED_MA_ENABLE 1 // 1 = 速度串联 2 点滑动平均
+
+/*============================================
+ *              三轴轴控（axis_pid_lite）
+ *============================================*/
+/* ⚠ 本阶段（零力矩调试）：三轴 stage 全部 AXIS_LITE_STAGE_FIXED_TORQUE 且重力矩 = 0
+ *   ⇒ 轴控输出恒 0，整机不出力，只验证数据链与目标值。
+ *   进入闭环时：pitchup / yaw 改 AXIS_LITE_STAGE_NORMAL，并按实车重新整定下面的
+ *   重力/惯量/PID（括号里是参考车 half_rudder_gimbal 的起点值）。 */
+#define GIMBAL_AXIS_DELAY_MS 5000    // 轴控启动延时 (ms)：上电先静置
+#define GIMBAL_ENABLE_RESEND_MS 100u // DM 使能命令重发周期 (ms)：电机晚于 STM 上电时也能进 MIT 模式
+
+// 上 pitch（本阶段 FIXED_TORQUE；闭环时 NORMAL 串级：位置环输出速度设定，速度环输出力矩）
+#define PITCHUP_AXIS_GRAVITY 0.0f // 本阶段 0（老代码整定 0.389）
+#define PITCHUP_AXIS_INERTIA 0.012f
+#define PITCHUP_POS_KP 25.0f
+#define PITCHUP_VEL_KP 0.55f
+#define PITCHUP_VEL_KI 2.0f
+#define PITCHUP_VEL_I_LIMIT 0.25f // 积分限幅 (Nm)
+
+// 下 pitch（老代码一直是 FIXED_TORQUE，速度环/耦合在 app 层叠加）
+#define PITCHDOWN_AXIS_GRAVITY 0.0f // 本阶段 0（老代码整定 1.5）
+#define PITCHDOWN_AXIS_INERTIA 0.008f
+
+// yaw（本阶段 FIXED_TORQUE；闭环时 NORMAL 串级，环绕轴误差归一化到 ±π）
+#define YAW_AXIS_GRAVITY 0.0f // yaw 无重力
+#define YAW_AXIS_INERTIA 0.015f
+#define YAW_POS_KP 4.0f
+#define YAW_VEL_KP 0.2f
+#define YAW_VEL_KI 0.0f
+#define YAW_VEL_I_LIMIT 0.2f // 积分限幅 (Nm)
+
+/*============================================
+ *              云台姿态过渡 / app 层附加力矩
+ *============================================*/
+/* 到位判据：下 pitch 距端点的距离 (rad)。立起端紧一点，倒下端松一点
+ * （倒下由速度环驱动、到点后只剩重力前馈，实际常停在 min 上方）。 */
+#define GIMBAL_POSTURE_STAND_EPS 0.10f
+#define GIMBAL_POSTURE_LYE_EPS 0.20f
+
+/* 姿态过渡角速度 (rad/s)：下 pitch 的速度环给定；上 pitch 位置设定的限速与前馈 */
+#define GIMBAL_POSTURE_SLEW_RATE 2.0f
+
+/* "yaw 与底盘对正"判据：|θ| 与 |yaw 速度| 同时小于阈值才允许主动倒下
+ * （折叠前必须先对正，否则会别住/扫到车体）。 */
+#define GIMBAL_YAW_ALIGN_EPS 0.105f   // 6°
+#define GIMBAL_YAW_ALIGN_SPEED 0.175f // 10°/s
+
+/* app 层下 pitch 附加力矩（本阶段全 0 = 零力矩）：
+ *   上升/下降速度环增益 (Nm/(rad/s))、直立时固定偏置 (Nm)、上→下 pitch 耦合系数。
+ *   老代码整定：VEL_KV = 2.0、TORQUE_BIAS = 2.0、UP2DOWN_KP = 0.0 */
+#define GIMBAL_PITCHDOWN_VEL_KV 0.0f
+#define GIMBAL_PITCHDOWN_TORQUE_BIAS 0.0f
+#define PITCH_UP2DOWN_KP 0.0f
+
+/*============================================
+ *              调试 / 标定
+ *============================================*/
+/* 三轴输出力矩硬上限 (Nm)：本阶段 0 = 保证三轴零力矩（只跑数据链和 IMU 标定）。
+ * 即使上面某个增益/阶段被误改，下发前也会被夹到 ±本值。闭环阶段再放开（如 10 Nm）。 */
+#define GIMBAL_OUTPUT_TORQUE_MAX 0.0f
+
+/* VOFA 调试输出开关：1 = AppGimbalRun 每拍写 CH1~CH25 并发一帧。
+ * 通道表见 app_gimbal.c 末尾。⚠ 全工程同一时刻只能有一个 VOFA 发送者，
+ * 本开关打开时 lib_motor / axis_pid_lite / BMI088 的 vofa_enable 必须为 0。 */
+#define GIMBAL_VOFA_ENABLE 1
 
 /*============================================
  *              底盘（app_cmd 下发）

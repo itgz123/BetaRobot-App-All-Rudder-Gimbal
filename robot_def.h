@@ -18,6 +18,11 @@
 // 下pitch最低角度：34.053°
 // 下pitch最高角度：73.731°
 
+/*============ 反馈方向（实测，三轴 lib_motor 的 feedback_direction 均为 NORMAL）============
+ *   yaw       ：俯视逆时针转 → 位置增加、速度 > 0
+ *   pitchdown ：倒下 → 直立，位置增加、速度 > 0
+ *   pitchup   ：抬起，位置增加、速度 > 0 */
+
 /*============================================
  *              遥控器硬件标定
  *============================================*/
@@ -27,18 +32,52 @@
 #define FS_SBUS_CH_CENTER 1024
 
 /*============================================
+ *              云台机械限位 (rad)
+ *============================================*/
+// gimbal限位(rad)
+#define pitchup_position_3 2.888f // 下pitch直立，上pitch最大仰角
+#define pitchup_position_2 2.158f // 下pitch直立，上pitch水平
+#define pitchup_position_1 1.886f // 下pitch直立，上pitch最大俯角
+#define pitchup_position_0 1.146f // 下pitch倒下，上pitch水平
+
+#define pitchdown_position_max -1.513682256f // 直立
+#define pitchdown_position_min -2.51869106f  // 倒下
+
+/* 上 pitch 关节限位，**相对云台基座**：p 向上为正，0 = 上 pitch 水平（下 pitch 直立）。
+ * 机械限位本来就是相对基座的，世界系 / cmd 的目标必须先在 gimbal 侧扣掉基座倾角再限幅。 */
+#define PITCH_POS_LIMIT_MIN (pitchup_position_1 - pitchup_position_2) // 最大俯角（负）
+#define PITCH_POS_LIMIT_MAX (pitchup_position_3 - pitchup_position_2) // 最大仰角（正）
+
+/* 内部上 pitch 坐标与基座相对角 p 的零位偏置：
+ * app_gimbal 的关节坐标 x = (u - U0) - (d - Dmin) 在"下 pitch 直立、上 pitch 水平"时
+ * 不是 0，而是本偏置；即 x = p + PITCH_POS_ZERO_OFFSET。 */
+#define PITCH_POS_ZERO_OFFSET ((pitchup_position_2 - pitchup_position_0) - (pitchdown_position_max - pitchdown_position_min))
+
+/*============================================
+ *              云台其它机械常数
+ *============================================*/
+/* 三轴减速比（电机:输出）。DM4310/4310P 直驱 = 1；
+ * 经同步带 / 减速器时改这里（改了要重新标定 app_parameter.h 里的轴参数）。 */
+#define GIMBAL_AXIS_GEAR_RATIO 1.0f
+
+/* ---- IMU 安装（机械结构/标定结果，直接给数值）----
+ * IMU 相对基座 = 绕基座 z 轴 90° + 绕 pitch 轴（基座 y）18.11°。
+ * 三个方向是 **IMU 的 x/y/z 轴在基座系的方向**（lib_imu_transform 的配置口径，
+ * 也就是基座→IMU 矩阵的三行 / IMU→基座矩阵的三列）。
+ * 标定来源：app/all_rudder_gimbal/vofa+.csv（静止 + 绕 yaw 轴旋转）。 */
+#define GIMBAL_IMU_AXIS_X {0.0f, 1.0f, 0.0f}
+#define GIMBAL_IMU_AXIS_Y {-0.95047f, 0.0f, 0.31083f}
+#define GIMBAL_IMU_AXIS_Z {0.31083f, 0.0f, 0.95047f}
+
+/*============================================
  *              机械零位
  *============================================*/
 /* 云台指向相对底盘前进方向的机械零位偏置 (rad)，逆时针为正：
  *     θ = wrap(yaw 实测关节角 − chassis_gimbal_offset)
- * 摇杆向量的旋转与底盘跟随目标角都用这个 θ；换机构/重装 yaw 后必须重新标定。
- * TODO 待 yaw 机械零位标定；标定前取 0（旋转退化为恒等变换）。 */
-#define chassis_gimbal_offset 0.0f
+ * 实测：底盘 / 云台对正时 DM yaw 原始位置（yaw_motor.data[1].position）= 1.762 rad。
+ * 摇杆向量的旋转与底盘跟随目标角都用这个 θ；换机构 / 重装 yaw 后必须重新标定。 */
+#define chassis_gimbal_offset 1.762f
 
-/* TODO 待机构标定后在此补：
- *   - 上/下 pitch 关节限位（相对云台基座，rad）；
- *   - 下 pitch 机械限位（直立/倒下位置，rad）；
- *   - yaw 滑环允许圈数（若需要限制）；
- * 这些都是"换机构才改"的量，限位一旦确定，app_cmd 的 pitch 规划器可改为 PLANNER_POS_LIMITED。 */
+/* TODO 待定：yaw 滑环允许圈数（若需要限制）。 */
 
 #endif // !__ROBOT_DEF_H
