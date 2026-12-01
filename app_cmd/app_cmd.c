@@ -108,11 +108,6 @@ static float cmd_chassis_vy_channel = 0.0f;   // 底盘左右
  * 依赖 send_gimbal 先于 send_chassis 调用：两者同拍，读到的就是本拍的指令。 */
 static float cmd_gimbal_yaw_rate_cmd = 0.0f;
 
-/* 云台反馈是否已收到过：未收到时 gimbal2cmd 里的 yaw_motor_position 是 0，
- * 而机械零位偏置 = chassis_gimbal_offset（1.762 rad），直接相减会得到错误的 θ。
- * 未收到反馈时按 θ = 0（云台指向 = 底盘前进方向）处理。 */
-static uint8_t cmd_gimbal_fb_valid = 0;
-
 /*============================================
  *              工具函数
  *============================================*/
@@ -172,8 +167,7 @@ static void ChassisRecvOnFrame(const uint8_t *payload)
  * TODO 视觉 / refer / shoot 接入后在这里补它们的反馈读取。 */
 static void feedback_update(void)
 {
-    if (xQueueReceive(gimbal2cmd_queue_handle, &cmd_gimbal2cmd_data, 0) == pdTRUE)
-        cmd_gimbal_fb_valid = 1;
+    (void)xQueueReceive(gimbal2cmd_queue_handle, &cmd_gimbal2cmd_data, 0);
 }
 
 /*======== 输入层：各控制源 → 全局变量 =========*/
@@ -295,14 +289,18 @@ static void send_gimbal(void)
 
 /* 给底盘（CAN，每周期一帧；接收已由 CAN 中断写入 chassis2gimbal_data）
  *
- * 摇杆向量定义在"云台指向"坐标系里：推前 = 朝云台指向的方向平移（硬跟随）。
- * 底盘只认车身系的 (vx, vy)，故按云台相对底盘的夹角 θ 旋转过去：v_body = R(θ)·v_stick。
- * 按 app_cmd.md，**除失能档外所有档位都做这个旋转**：旋转后不管车身转到哪个角度，
- * 推前都是朝准星方向直线平移（与底盘是否跟随/自转无关）。
+ * 全舵底盘的接口约定（见 app/all_rudder_chassis/ob_chassis/1/interface.md）：
+ *   - cmd 只给 vx / vy / w，**不给角度**；
+ *   - 底盘自己读云台 yaw 电机反馈（yaw DM4310 现在和 comm 同一条 CAN2，
+ *     0x011 回帧底盘能直接收到），扣 chassis_gimbal_offset 得到 θ，
+ *     自己把云台/操作者系的 (vx, vy) 旋转到车身系。
+ * 所以这里 **不能再做 θ 旋转**：旧半舵是云台转、底盘只执行车身系速度；
+ * 新全舵底盘自己转，云台再转一次会变成双重旋转。vx/vy 保持操作者坐标系：
+ * 推前 = 朝云台指向的方向平移，与车身当前朝向无关。
  *
  * 帧内各量的来源（档位表见 app_cmd.md）：
  *   enabled     : 统一状态机（ch6）+ 驱动档（ch8）；自由档单独报 CHASSIS_MODE_FREE
- *   vx / vy     : 摇杆向量按 θ 旋转到车身系
+ *   vx / vy     : 云台/操作者坐标系平动速度（**不旋转**，底盘自己转车身系）
  *   w           : 只有 hole / normal 给 yaw 前馈，free / gyro / disable 给 0
  *   power_boost : ch8 第 1 段
  * 帧里**不带目标角**：跟转与自转都是底盘自己的事（底盘自己转），cmd 只给模式与速度。 */
@@ -326,23 +324,11 @@ static void send_chassis(void)
         return;
     }
 
-    /* 云台指向相对底盘前进方向的真实夹角 θ (rad)，逆时针为正：
-     * yaw 关节角 − 机械零位偏置（装配零位与"云台指向 = 底盘前进方向"对不齐；
-     * 实测对正时 yaw 原始位置 = 1.762 rad，见 robot_def.h 的 chassis_gimbal_offset）。
-     * 云台反馈还没到时不能相减（会把 0 当成对正位置），按 θ = 0 处理。
-     * TODO 本车 yaw 电机在底盘板上，这里先取 gimbal2cmd 回传的 yaw_motor_position；
-     *      若后续改由底盘侧回传 θ，换数据源即可，旋转/前馈公式不变。 */
-    const float theta = cmd_gimbal_fb_valid ? Lib_Math_WrapAngleNegPIToPI(cmd_gimbal2cmd_data.yaw_motor_position - chassis_gimbal_offset) : 0.0f;
-    /* 摇杆向量专用角：把 θ 外推到「底盘真正执行本拍车体系速度」的时刻。
-     * gyro 档云台锁世界系航向、底盘以实测 w 逆时针自转 ⇒ dθ/dt = -w。 */
-    const float theta_vec = Lib_Math_WrapAngleNegPIToPI(theta - chassis_vec_theta_delay_s * chassis2gimbal_data.w);
-    const float c = Lib_Math_Cos(theta_vec);
-    const float s = Lib_Math_Sin(theta_vec);
-
     // 自由档：照常给速度，但不报状态机（底盘侧据此关闭角度跟随）；其余档位原样报 mode
     gimbal2chassis_data.enabled = (chassis_drive_free_e == cmd_chassis_drive) ? CHASSIS_MODE_FREE : cmd_mode;
-    gimbal2chassis_data.vx = c * vx_stick - s * vy_stick;
-    gimbal2chassis_data.vy = s * vx_stick + c * vy_stick;
+    // 操作者坐标系，底盘侧用共享 CAN2 上的 yaw 反馈自己转车身系
+    gimbal2chassis_data.vx = vx_stick;
+    gimbal2chassis_data.vy = vy_stick;
     gimbal2chassis_data.w = chassis_w_from_mode(cmd_gimbal_yaw_rate_cmd);
 
     CommSend(&chassis_comm, (uint8_t *)&gimbal2chassis_data);
@@ -407,11 +393,11 @@ void AppCmdInit(void)
     // 底盘通信（CAN1 / IDSEQ / EXT）：登记 + 配置介质（ID 段/帧格式）+ 链路看门狗。
     // 一个实例双向：云台在 tx_id 段发、rx_id 段收（idseq 后端已支持收发异段）。
     CommMediaCanIdseqConfig_s chassis_comm_media_cfg = {
-        .can_e = CAN_1,
+        .can_e = CHASSIS_COMM_CAN,
         .tx_id = CHASSIS_COMM_TX_ID, /* 云台→底盘 ID 段基址 */
         .rx_id = CHASSIS_COMM_RX_ID, /* 底盘→云台 ID 段基址 */
         .frame_type = CAN_STANDARD_DATA_FRAME,
-        .mode = CAN_FRAME_FORMAT_CLASSIC, /* CAN1 是经典 CAN 总线（与电机等经典帧设备共线），不可用 FD */
+        .mode = CAN_FRAME_FORMAT_CLASSIC, /* 与经典 CAN 设备共线，不可用 FD */
         .timeout_ms = CHASSIS_COMM_CAN_TIMEOUT_MS,
     };
     CommConfig_s chassis_comm_cfg = {

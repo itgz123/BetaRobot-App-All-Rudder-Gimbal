@@ -20,7 +20,7 @@ typedef enum : uint8_t
     CHASSIS_MODE_GYRO = 2,
     CHASSIS_MODE_HOLE = 3,
     /* 自由驱动（云台 ch8 第三段）：底盘照常 RUN，但不跟随云台 ——
-     * vx/vy 仍由 cmd 按云台夹角 θ 旋转到车身系，w 下发 0，
+     * vx/vy 仍是云台/操作者坐标系（底盘自己转车身系），w 下发 0，
      * 底盘侧按本 mode 关闭角度跟随（不主动转车身）。
      * 注：本车**底盘自己转**（自转/跟随都是底盘自己的事），云台帧里不带目标角。
      * ⚠ 跨板枚举值，底盘侧的 chassis_mode 必须保持相同的取值顺序。 */
@@ -30,7 +30,8 @@ typedef enum : uint8_t
 typedef struct
 {
     chassis_mode enabled;
-    // 设定速度
+    // 设定速度：**云台/操作者坐标系**（推前 = 朝云台指向方向），非车身系。
+    // 底盘自己从共享 CAN2 上的 yaw DM4310 反馈算 θ，再转到车身系；cmd 不再旋转。
     float vx;
     float vy;
     // 速度前馈 (rad/s，逆时针为正)：仅 normal/hole 跟随云台时填 yaw 指令角速度，其余给 0

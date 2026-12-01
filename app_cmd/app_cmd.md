@@ -46,10 +46,10 @@
 | 小陀螺 | disable | free | gyro   | gyro + power   |
 
 1. disable：mode失能，其他给0
-2. free：mode自由，vxvy从云台指向旋转到底盘坐标系方向，w给0
-3. hole：mode过洞，vxvy从云台指向旋转到底盘坐标系方向，w给gimbal的yaw速度（底盘需要保证对齐）
-4. follow：mode跟随，vxvy从云台指向旋转到底盘坐标系方向，w给gimbal的yaw速度（底盘需要保证对齐）
-5. gyro：mode小陀螺，vxvy从云台指向旋转到底盘坐标系方向，w给0
+2. free：mode自由，vxvy透传，w给0
+3. hole：mode过洞，vxvy透传，w给gimbal的yaw速度（底盘需要保证对齐）
+4. follow：mode跟随，vxvy透传，w给gimbal的yaw速度（底盘需要保证对齐）
+5. gyro：mode小陀螺，vxvy透传，w给0
 6. " + power"：底盘功率限制提高
 
 ### 3. cmd2shoot

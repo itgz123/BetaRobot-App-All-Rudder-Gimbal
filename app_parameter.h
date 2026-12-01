@@ -173,6 +173,7 @@
  *============================================*/
 /* 平动速度上限 (m/s)：ch0/ch1 满舵时的底盘平动速度。
  * 本车没有速度旋钮（ch8 已作底盘驱动档），故只有这一个固定上限。
+ * vx/vy 以云台/操作者坐标系下发，底盘自己读 yaw 反馈转车身系。
  * TODO 待实车整定。 */
 #define chassis_translate_speed 3.0f
 
@@ -183,11 +184,6 @@
  * 故 gimbal 侧不定义 gyro 转速。
  * 前馈与跟随环必须同号，否则是在帮倒忙。 */
 #define chassis_follow_ff 1.0f
-
-/* 摇杆向量旋转的执行延迟补偿时间 T (s)：
- *     theta_vec = wrap(θ − chassis_vec_theta_delay_s × w_底盘实测)
- * 0 = 关闭补偿。TODO 待实车标定。 */
-#define chassis_vec_theta_delay_s 0.0f
 
 /*============================================
  *              遥控输入（app_cmd）
@@ -225,11 +221,16 @@
 #define SBUS_DAEMON_RELOAD_MS 100
 #define SBUS_LOST_TIMEOUT_MS 1000
 
-/* 底盘 CAN 链路（CAN1 / IDSEQ / EXT）：与底盘 app 的约定，两端必须一致。
+/* 底盘 CAN 链路（CAN2 / IDSEQ / EXT）：与底盘 app 的约定，两端必须一致。
  * 云台侧 tx = 0x100 段（14B payload → 整帧 19B，3 个 CAN 包 0x100~0x102），
  *        rx = 0x110 段（12B payload → 整帧 17B，3 个 CAN 包 0x110~0x112），底盘侧对调；
  * 不得与总线上其它设备（电机 ID 等）重叠。
  * daemon：对端每 2ms 发一帧，超 10ms 判离线。 */
+/* 云台↔底盘 comm 的 CAN 总线（板级枚举名，两端各一份）：
+ *   新全舵实车两端都接 CAN2（云台 CAN2 ↔ 底盘 CAN2）。
+ *   云台 CAN2 上还有 yaw DM4310（0x001/0x011），comm 用 0x100~0x112，ID 不冲突。
+ *   若改回旧半舵接法（底盘 CAN2 ↔ 云台 CAN1），把本宏改成 CAN_1。 */
+#define CHASSIS_COMM_CAN CAN_2
 #define CHASSIS_COMM_TX_ID 0x100u
 #define CHASSIS_COMM_RX_ID 0x110u
 #define CHASSIS_COMM_CAN_TIMEOUT_MS 1u
