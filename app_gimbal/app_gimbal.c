@@ -456,6 +456,12 @@ void AppGimbalInit(void)
         .vofa_base_ch = YAW_VOFA_BASE_CH,
         .vofa_pos_pid_base_ch = YAW_VOFA_POS_BASE_CH,
         .vofa_vel_pid_base_ch = YAW_VOFA_VEL_BASE_CH,
+        /* TUNE 阶段的正弦激励（位置/速度/加速度参考都由它生成） */
+        .sine_params =
+            {
+                .freq = YAW_TUNE_FREQ_HZ,
+                .amplitude = YAW_TUNE_AMP_RAD,
+            },
         .params =
             {
                 .gear_ratio = GIMBAL_AXIS_GEAR_RATIO,
@@ -836,7 +842,7 @@ void AppGimbalRun(float dt, uint64_t time_stamp)
     }
 
     // ---- 8. 下发：经 lib_motor 方向修正后写 DM 电机 ----
-    /* 按轴力矩硬上限：现在只调下 pitch（pitchup / yaw 上限仍为 0 ⇒ 恒零力矩）。 */
+    /* 按轴力矩硬上限（要调哪个轴就先在 app_parameter.h 放开它的上限）。 */
     pitchdown_motor_setref = Lib_Math_Clamp(pitchdown_motor_setref, -GIMBAL_PITCHDOWN_TORQUE_MAX, GIMBAL_PITCHDOWN_TORQUE_MAX);
     pitchup_motor_setref = Lib_Math_Clamp(pitchup_motor_setref, -GIMBAL_PITCHUP_TORQUE_MAX, GIMBAL_PITCHUP_TORQUE_MAX);
     yaw_motor_setref = Lib_Math_Clamp(yaw_motor_setref, -GIMBAL_YAW_TORQUE_MAX, GIMBAL_YAW_TORQUE_MAX);

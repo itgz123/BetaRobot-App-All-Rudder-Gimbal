@@ -61,7 +61,7 @@
 /*============================================
  *              三轴轴控（axis_pid_lite）
  *============================================*/
-#define VOFA_GIMBAL_AXIS 1 // 1:pitchup,2:yaw
+#define VOFA_GIMBAL_AXIS 2 // 1:pitchup,2:yaw
 #if VOFA_GIMBAL_AXIS == 0
 #define PITCH_VOFA_ENABLE 0
 #define PITCH_VOFA_BASE_CH 0
@@ -98,7 +98,7 @@
 #define GIMBAL_ENABLE_RESEND_MS 100u // DM 使能命令重发周期 (ms)：电机晚于 STM 上电时也能进 MIT 模式
 
 // 上 pitch（TUNE 整定中；正定完改 NORMAL：位置环输出速度设定，速度环输出力矩）
-#define PITCHUP_AXIS_STAGE AXIS_LITE_STAGE_TUNE
+#define PITCHUP_AXIS_STAGE AXIS_LITE_STAGE_NORMAL
 /* TUNE 阶段正弦激励（绕延时结束时的实际位置摆动）：
  *   freq ≲ 位置环带宽的 1/3；幅值别超过机械许用范围的一半 */
 // 装车后需要重调
@@ -121,12 +121,14 @@
 #define PITCHDOWN_AXIS_INERTIA 0.0f
 
 // yaw（本阶段 FIXED_TORQUE；闭环时 NORMAL 串级，环绕轴误差归一化到 ±π）
-#define YAW_AXIS_STAGE AXIS_LITE_STAGE_FIXED_TORQUE
+#define YAW_AXIS_STAGE AXIS_LITE_STAGE_NORMAL
+#define YAW_TUNE_FREQ_HZ 2.0f // 正弦频率 (Hz)
+#define YAW_TUNE_AMP_RAD 0.2f // 正弦幅值 (rad)
 #define YAW_AXIS_GRAVITY 0.0f // yaw 无重力
-#define YAW_AXIS_INERTIA 0.015f
-#define YAW_POS_KP 4.0f
-#define YAW_VEL_KP 0.2f
-#define YAW_VEL_KI 0.0f
+#define YAW_AXIS_INERTIA 0.012f
+#define YAW_POS_KP 1.0f
+#define YAW_VEL_KP 0.5f
+#define YAW_VEL_KI 0.1f
 #define YAW_VEL_I_LIMIT 0.2f // 积分限幅 (Nm)
 
 /*============================================
@@ -155,11 +157,11 @@
  *              调试 / 标定
  *============================================*/
 /* 各轴输出力矩硬上限 (Nm)：下发前夹到 ±本值，防止误改参数时某轴突然出力。
- * 现在先调下 pitch ⇒ 只放开 pitchdown；pitchup / yaw 仍为 0（零力矩，不影响调试）。
- * 下 pitch 上限取 DM 扭矩量程，调好后再收紧。 */
+ * ⚠ 某轴要调试/整定前必须先放开它的上限，否则轴控算出来的力矩会被夹成 0（yaw 就踩过）。
+ * 取 DM 扭矩量程，整定完再按需收紧。 */
 #define GIMBAL_PITCHDOWN_TORQUE_MAX 10.0f
 #define GIMBAL_PITCHUP_TORQUE_MAX 10.0f
-#define GIMBAL_YAW_TORQUE_MAX 0.0f
+#define GIMBAL_YAW_TORQUE_MAX 10.0f
 
 /* VOFA 调试输出开关：1 = AppGimbalRun 每拍写 CH1~CH25 并发一帧。
  * 通道表见 app_gimbal.c 末尾。⚠ 全工程同一时刻只能有一个 VOFA 发送者，
