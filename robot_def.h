@@ -11,6 +11,8 @@
 #ifndef __ROBOT_DEF_H
 #define __ROBOT_DEF_H
 
+#include "lib_math.h"
+
 // 坐标系定义：前x左y上z
 // yaw轴逆时针为正
 // 2个pitch向上为正
@@ -82,7 +84,10 @@
  *     θ = wrap(yaw 实测关节角 − chassis_gimbal_offset)
  * 实测：底盘 / 云台对正时 DM yaw 原始位置（yaw_motor.data[1].position）= 1.762 rad。
  * 摇杆向量的旋转与底盘跟随目标角都用这个 θ；换机构 / 重装 yaw 后必须重新标定。 */
+#define chassis_gimbal_offset_min 1.7365f
 #define chassis_gimbal_offset 1.762f
+#define chassis_gimbal_offset_max 2.0670f
+#define chassis_gimbal_offset_margin DEG_TO_RAD(2.0f)
 
 /* TODO 待定：yaw 滑环允许圈数（若需要限制）。 */
 

@@ -61,7 +61,7 @@
 /*============================================
  *              三轴轴控（axis_pid_lite）
  *============================================*/
-#define VOFA_GIMBAL_AXIS 2 // 1:pitchup,2:yaw
+#define VOFA_GIMBAL_AXIS 0 // 1:pitchup,2:yaw；0 = 不输出轴控 VOFA（由 app 的 CH1~CH25 发）
 #if VOFA_GIMBAL_AXIS == 0
 #define PITCH_VOFA_ENABLE 0
 #define PITCH_VOFA_BASE_CH 0
@@ -144,6 +144,14 @@
 
 /* "yaw 与底盘对正"判据：|θ| 与 |yaw 速度| 同时小于阈值才允许主动倒下
  * （折叠前必须先对正，否则会别住/扫到车体）。 */
+/* yaw 过洞窗口（robot_def.h 的 chassis_gimbal_offset_min/max）的补充：
+ *   - 底盘朝向估计只在"基本不受力"时更新：yaw 编码器与 IMU 之间有传动柔性，
+ *     实测 (IMU − 编码器) 与力矩相关系数 −0.79，出力时估计会偏 ~0.13 rad/Nm，
+ *     窗口跟着力矩抖 → 目标抖 → 撞限位后"反弹"；
+ *   - 窗口外给一个明确的回窗口速度前馈，光靠位置环小误差顶不动静摩擦（限幅会失效）。 */
+#define GIMBAL_YAW_CHASSIS_LOAD_NM 0.15f    // 判定"不受力"的力矩阈值 (Nm)
+#define GIMBAL_YAW_WINDOW_RETURN_SPEED 0.3f // 回窗口的速度前馈 (rad/s)
+
 #define GIMBAL_YAW_ALIGN_EPS 0.105f   // 6°
 #define GIMBAL_YAW_ALIGN_SPEED 0.175f // 10°/s
 
@@ -166,7 +174,7 @@
 /* VOFA 调试输出开关：1 = AppGimbalRun 每拍写 CH1~CH25 并发一帧。
  * 通道表见 app_gimbal.c 末尾。⚠ 全工程同一时刻只能有一个 VOFA 发送者，
  * 本开关打开时 lib_motor / axis_pid_lite / BMI088 的 vofa_enable 必须为 0。 */
-#define GIMBAL_VOFA_ENABLE 0
+#define GIMBAL_VOFA_ENABLE 1
 
 /*============================================
  *              底盘（app_cmd 下发）

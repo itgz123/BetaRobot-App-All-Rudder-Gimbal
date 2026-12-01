@@ -328,7 +328,7 @@ static void send_chassis(void)
     gimbal2chassis_data.enabled = (chassis_drive_free_e == cmd_chassis_drive) ? CHASSIS_MODE_FREE : cmd_mode;
     // 操作者坐标系，底盘侧用共享 CAN2 上的 yaw 反馈自己转车身系
     gimbal2chassis_data.vx = vx_stick;
-    gimbal2chassis_data.vy = vy_stick;
+    gimbal2chassis_data.vy = -vy_stick; // 取反
     gimbal2chassis_data.w = chassis_w_from_mode(cmd_gimbal_yaw_rate_cmd);
 
     CommSend(&chassis_comm, (uint8_t *)&gimbal2chassis_data);
