@@ -43,6 +43,12 @@
 #define pitchdown_position_max -1.513682256f // 直立
 #define pitchdown_position_min -2.51869106f  // 倒下
 
+/* 下 pitch **连杆在世界系的角度**（基座水平时，rad，水平 = 0）：
+ *   最低点（pitchdown_position_min 处）= 34.053°，最高点（pitchdown_position_max 处）= 73.731°。
+ * 重力前馈用它算 cos（电机零位坐标的 cos 不对），基座倾斜时再扣基座 pitch。 */
+#define pitchdown_link_angle_min 0.594337f // 34.053°
+#define pitchdown_link_angle_max 1.286849f // 73.731°
+
 /* 上 pitch 关节限位，**相对云台基座**：p 向上为正，0 = 上 pitch 水平（下 pitch 直立）。
  * 机械限位本来就是相对基座的，世界系 / cmd 的目标必须先在 gimbal 侧扣掉基座倾角再限幅。 */
 #define PITCH_POS_LIMIT_MIN (pitchup_position_1 - pitchup_position_2) // 最大俯角（负）

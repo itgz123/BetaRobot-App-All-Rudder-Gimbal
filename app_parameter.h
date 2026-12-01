@@ -76,8 +76,12 @@
 #define PITCHUP_VEL_I_LIMIT 0.25f // 积分限幅 (Nm)
 
 // 下 pitch（老代码一直是 FIXED_TORQUE，速度环/耦合在 app 层叠加）
-#define PITCHDOWN_AXIS_GRAVITY 0.0f // 本阶段 0（老代码整定 1.5）
-#define PITCHDOWN_AXIS_INERTIA 0.008f
+/* 下 pitch 重力前馈幅值 (Nm)：
+ *   前馈 = 本值 × cos(连杆世界系角)，世界系角 = 关节位置线性映射到 34.053°~73.731°
+ *   （robot_def.h 的 pitchdown_link_angle_min/max）再减基座 pitch（IMU 的 base_pitch）。
+ * 轴控里的 gravity 置 0 —— 模型改在 app 层算，因为要用基座姿态。 */
+#define PITCHDOWN_AXIS_GRAVITY 2.0f
+#define PITCHDOWN_AXIS_INERTIA 0.0f
 
 // yaw（本阶段 FIXED_TORQUE；闭环时 NORMAL 串级，环绕轴误差归一化到 ±π）
 #define YAW_AXIS_GRAVITY 0.0f // yaw 无重力
@@ -103,19 +107,21 @@
 #define GIMBAL_YAW_ALIGN_EPS 0.105f   // 6°
 #define GIMBAL_YAW_ALIGN_SPEED 0.175f // 10°/s
 
-/* app 层下 pitch 附加力矩（本阶段全 0 = 零力矩）：
- *   上升/下降速度环增益 (Nm/(rad/s))、直立时固定偏置 (Nm)、上→下 pitch 耦合系数。
- *   老代码整定：VEL_KV = 2.0、TORQUE_BIAS = 2.0、UP2DOWN_KP = 0.0 */
-#define GIMBAL_PITCHDOWN_VEL_KV 0.0f
-#define GIMBAL_PITCHDOWN_TORQUE_BIAS 0.0f
-#define PITCH_UP2DOWN_KP 0.0f
+/* app 层下 pitch 附加力矩（现在开始调下 pitch，先用老代码的整定值）：
+ *   上升/下降速度环增益 (Nm/(rad/s))、直立时固定偏置 (Nm)、上→下 pitch 耦合系数 */
+#define GIMBAL_PITCHDOWN_VEL_KV 1.0f      // 速度环增益（立起中 v_ref=+SLEW，驱动位置增大）
+#define GIMBAL_PITCHDOWN_TORQUE_BIAS 2.0f // 直立时叠加，补偿重力前馈残差
+#define PITCH_UP2DOWN_KP 0.0f             // 上→下 pitch 耦合（老代码 0.0）
 
 /*============================================
  *              调试 / 标定
  *============================================*/
-/* 三轴输出力矩硬上限 (Nm)：本阶段 0 = 保证三轴零力矩（只跑数据链和 IMU 标定）。
- * 即使上面某个增益/阶段被误改，下发前也会被夹到 ±本值。闭环阶段再放开（如 10 Nm）。 */
-#define GIMBAL_OUTPUT_TORQUE_MAX 0.0f
+/* 各轴输出力矩硬上限 (Nm)：下发前夹到 ±本值，防止误改参数时某轴突然出力。
+ * 现在先调下 pitch ⇒ 只放开 pitchdown；pitchup / yaw 仍为 0（零力矩，不影响调试）。
+ * 下 pitch 上限取 DM 扭矩量程，调好后再收紧。 */
+#define GIMBAL_PITCHDOWN_TORQUE_MAX 10.0f
+#define GIMBAL_PITCHUP_TORQUE_MAX 0.0f
+#define GIMBAL_YAW_TORQUE_MAX 0.0f
 
 /* VOFA 调试输出开关：1 = AppGimbalRun 每拍写 CH1~CH25 并发一帧。
  * 通道表见 app_gimbal.c 末尾。⚠ 全工程同一时刻只能有一个 VOFA 发送者，
