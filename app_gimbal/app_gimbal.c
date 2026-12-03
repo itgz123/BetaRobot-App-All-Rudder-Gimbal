@@ -780,8 +780,11 @@ void AppGimbalRun(float dt, uint64_t time_stamp)
                 gimbal_pitchdown_vel_term = GIMBAL_PITCHDOWN_VEL_KV * (gimbal_pitchdown_v_ref - pitchdown_state.speed);
             }
 
-            // 最高点锁定：补偿重力前馈残差
-            if (GIMBAL_STATE_STAND_e == gimbal_state)
+            /* 最高点锁定：补偿重力前馈残差。
+             * 判据用**编码器关节角**（gimbal_pitchdown_pos 是否到顶），不看 IMU/世界系角，
+             * 这样基座倾斜不会改变它什么时候加偏置。
+             * ⚠ 倒下中不施加：否则 +偏置会和速度环的往下力矩抵消，云台卡在顶端不动。 */
+            if ((GIMBAL_STATE_FALLING_e != gimbal_state) && (gimbal_pitchdown_pos >= pitchdown_position_max - GIMBAL_PITCHDOWN_BIAS_BAND))
             {
                 gimbal_pitchdown_bias_term += GIMBAL_PITCHDOWN_TORQUE_BIAS;
             }

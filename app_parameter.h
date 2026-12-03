@@ -98,13 +98,13 @@
 #define GIMBAL_ENABLE_RESEND_MS 100u // DM 使能命令重发周期 (ms)：电机晚于 STM 上电时也能进 MIT 模式
 
 // 上 pitch（TUNE 整定中；正定完改 NORMAL：位置环输出速度设定，速度环输出力矩）
-#define PITCHUP_AXIS_STAGE AXIS_LITE_STAGE_NORMAL
+#define PITCHUP_AXIS_STAGE AXIS_LITE_STAGE_FIXED_TORQUE
 /* TUNE 阶段正弦激励（绕延时结束时的实际位置摆动）：
  *   freq ≲ 位置环带宽的 1/3；幅值别超过机械许用范围的一半 */
 // 装车后需要重调
-#define PITCHUP_TUNE_FREQ_HZ 2.0f   // 正弦频率 (Hz)
-#define PITCHUP_TUNE_AMP_RAD 0.2f   // 正弦幅值 (rad)
-#define PITCHUP_AXIS_GRAVITY -0.15f // 当前上pitch只装了一部分，重力是反的
+#define PITCHUP_TUNE_FREQ_HZ 2.0f // 正弦频率 (Hz)
+#define PITCHUP_TUNE_AMP_RAD 0.2f // 正弦幅值 (rad)
+#define PITCHUP_AXIS_GRAVITY 0.3f
 #define PITCHUP_AXIS_INERTIA 0.009f
 #define PITCHUP_POS_KP 25.0f
 #define PITCHUP_VEL_KP 0.55f
@@ -121,7 +121,7 @@
 #define PITCHDOWN_AXIS_INERTIA 0.0f
 
 // yaw（本阶段 FIXED_TORQUE；闭环时 NORMAL 串级，环绕轴误差归一化到 ±π）
-#define YAW_AXIS_STAGE AXIS_LITE_STAGE_NORMAL
+#define YAW_AXIS_STAGE AXIS_LITE_STAGE_FIXED_TORQUE
 #define YAW_TUNE_FREQ_HZ 2.0f // 正弦频率 (Hz)
 #define YAW_TUNE_AMP_RAD 0.2f // 正弦幅值 (rad)
 #define YAW_AXIS_GRAVITY 0.0f // yaw 无重力
@@ -157,9 +157,12 @@
 
 /* app 层下 pitch 附加力矩（现在开始调下 pitch，先用老代码的整定值）：
  *   上升/下降速度环增益 (Nm/(rad/s))、直立时固定偏置 (Nm)、上→下 pitch 耦合系数 */
-#define GIMBAL_PITCHDOWN_VEL_KV 1.0f      // 速度环增益（立起中 v_ref=+SLEW，驱动位置增大）
-#define GIMBAL_PITCHDOWN_TORQUE_BIAS 2.0f // 直立时叠加，补偿重力前馈残差
-#define PITCH_UP2DOWN_KP 0.0f             // 上→下 pitch 耦合（老代码 0.0）
+/* 直立偏置的施加判据：**只看编码器关节角**（不用含 IMU 的世界系角），
+ * 下 pitch 进入 pitchdown_position_max 的这个窗口内就叠加 GIMBAL_PITCHDOWN_TORQUE_BIAS。 */
+#define GIMBAL_PITCHDOWN_BIAS_BAND DEG_TO_RAD(5) // 判"到顶"的编码器窗口 (rad)
+#define GIMBAL_PITCHDOWN_VEL_KV 1.0f             // 速度环增益（立起中 v_ref=+SLEW，驱动位置增大）
+#define GIMBAL_PITCHDOWN_TORQUE_BIAS 2.0f        // 直立时叠加，补偿重力前馈残差
+#define PITCH_UP2DOWN_KP 0.0f                    // 上→下 pitch 耦合（老代码 0.0）
 
 /*============================================
  *              调试 / 标定

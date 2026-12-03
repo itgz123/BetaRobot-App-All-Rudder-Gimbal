@@ -16,9 +16,9 @@
 // 坐标系定义：前x左y上z
 // yaw轴逆时针为正
 // 2个pitch向上为正
-// 下pitch机械限位可动范围：39.678°
 // 下pitch最低角度：34.053°
-// 下pitch最高角度：73.731°
+// 下pitch机械限位可动范围（= 关节行程 × 传动比，见 pitchdown_link_angle_scale）：77.619°
+// 下pitch最高角度：111.672°
 
 /*============ 反馈方向（实测，三轴 lib_motor 的 feedback_direction 均为 NORMAL）============
  *   yaw       ：俯视逆时针转 → 位置增加、速度 > 0
@@ -37,19 +37,24 @@
  *              云台机械限位 (rad)
  *============================================*/
 // gimbal限位(rad)
-#define pitchup_position_3 2.888f // 下pitch直立，上pitch最大仰角
-#define pitchup_position_2 2.158f // 下pitch直立，上pitch水平
-#define pitchup_position_1 1.886f // 下pitch直立，上pitch最大俯角
-#define pitchup_position_0 1.146f // 下pitch倒下，上pitch水平
+#define pitchup_position_3 2.960f // 下pitch直立，上pitch最大仰角
+#define pitchup_position_2 2.534f // 下pitch直立，上pitch水平
+#define pitchup_position_1 2.244f // 下pitch直立，上pitch最大俯角
+#define pitchup_position_0 1.168f // 下pitch倒下，上pitch水平
 
-#define pitchdown_position_max -1.513682256f // 直立
-#define pitchdown_position_min -2.51869106f  // 倒下
+#define pitchdown_position_max -1.1673f // 直立
+#define pitchdown_position_min -2.5220f // 倒下
 
 /* 下 pitch **连杆在世界系的角度**（基座水平时，rad，水平 = 0）：
- *   最低点（pitchdown_position_min 处）= 34.053°，最高点（pitchdown_position_max 处）= 73.731°。
+ *   最低点（pitchdown_position_min 处）= 34.053°；
+ *   最高点 = 最低点 + 关节行程 × 传动比（pitchdown_link_angle_scale，DM 直驱 = 1）。
+ * 例：新标定 pitchdown_position_max/min = −1.1673 / −2.5220 → 行程 1.3547 rad
+ *     → 最高点 = 34.053° + 77.619° = 111.672°。
  * 重力前馈用它算 cos（电机零位坐标的 cos 不对），基座倾斜时再扣基座 pitch。 */
-#define pitchdown_link_angle_min 0.594337f // 34.053°
-#define pitchdown_link_angle_max 1.286849f // 73.731°
+#define pitchdown_link_angle_scale 1.0f                                                         // 关节角 → 连杆角传动比（直驱 = 1；有减速改成实际值）
+#define pitchdown_link_angle_min (DEG_TO_RAD(34.053f) + pitchdown_link_angle_mysterious_offset) // 34.053°
+#define pitchdown_link_angle_mysterious_offset (-0.2882f)
+#define pitchdown_link_angle_max (pitchdown_link_angle_min + (pitchdown_position_max - pitchdown_position_min) * pitchdown_link_angle_scale)
 
 /* 上 pitch 关节限位，**相对云台基座**：p 向上为正，0 = 上 pitch 水平（下 pitch 直立）。
  * 机械限位本来就是相对基座的，世界系 / cmd 的目标必须先在 gimbal 侧扣掉基座倾角再限幅。 */
