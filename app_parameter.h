@@ -233,7 +233,7 @@
 #define SBUS_LOST_TIMEOUT_MS 1000
 
 /* 底盘 CAN 链路（CAN2 / IDSEQ / EXT）：与底盘 app 的约定，两端必须一致。
- * 云台侧 tx = 0x100 段（14B payload → 整帧 19B，3 个 CAN 包 0x100~0x102），
+ * 云台侧 tx = 0x100 段（13B payload → 整帧 18B，3 个 CAN 包 0x100~0x102），
  *        rx = 0x110 段（12B payload → 整帧 17B，3 个 CAN 包 0x110~0x112），底盘侧对调；
  * 不得与总线上其它设备（电机 ID 等）重叠。
  * daemon：对端每 2ms 发一帧，超 10ms 判离线。 */

@@ -62,12 +62,12 @@ typedef enum : uint8_t
 /* 底盘通信对话：CAN1 / IDSEQ / EXT（帧 = [0xA5][seq][汉明编码区 E][CRC8][0x5A]）。
  * CAN 差分对上的偶发位翻转先由扩展缩短汉明码（SECDED，每块纠 1 位、检 2 位）救回，
  * CRC8 再复核纠错结果（见 comm_proto_ext.h）。
- * 收发 payload 分别为 gimbal2chassis_data_t(14B) / chassis2gimbal_data_t(12B)：
- *   14B → 1 块 × 15B 编码区，整帧 19B（3 个 CAN 包）
+ * 收发 payload 分别为 gimbal2chassis_data_t(13B) / chassis2gimbal_data_t(12B)：
+ *   13B → 1 块 × 14B 编码区，整帧 18B（3 个 CAN 包）
  *   12B → 1 块 × 13B 编码区，整帧 17B（3 个 CAN 包）
  * 云台侧 tx_id = 0x100 段、rx_id = 0x110 段（底盘侧对调，见底盘 app）。
  * CAN1 是经典 CAN 总线（与电机等经典帧设备共线），故 mode 必须 CLASSIC（不可用 FD）。 */
-COMM_DEF(chassis_comm, MEDIA_CAN_IDSEQ, EXT, EXT, chassis2gimbal_data_t, 12, gimbal2chassis_data_t, 14, UNPACK_IN_ISR);
+COMM_DEF(chassis_comm, MEDIA_CAN_IDSEQ, EXT, EXT, chassis2gimbal_data_t, 12, gimbal2chassis_data_t, 13, UNPACK_IN_ISR);
 
 /* 视觉通信对话：USB_SIMPLE / VISUAL（接收 payload 48B / 发送 payload 55B，
  * 整帧 50B / 57B ≤ 64B，单包免序号透传）。
@@ -310,13 +310,10 @@ static void send_chassis(void)
     const float vx_stick = channel_deadzone(cmd_chassis_vx_channel) * chassis_translate_speed;
     const float vy_stick = channel_deadzone(cmd_chassis_vy_channel) * chassis_translate_speed;
 
-    // 额外功率（ch8 第 1 段）随控制帧转发；底盘侧用它决定功率上限是否加成
-    gimbal2chassis_data.power_boost_enable = cmd_power_boost_enable;
-
     if ((CHASSIS_MODE_STOP == cmd_mode) || (chassis_drive_disable_e == cmd_chassis_drive))
     {
         /* 总开关断开/掉线 / ch8 第 4 段：底盘失能（只影响底盘，云台照常工作），指令全给 0 */
-        gimbal2chassis_data.enabled = CHASSIS_MODE_STOP;
+        gimbal2chassis_data.mode_boost = CHASSIS_COMM_PACK_MODE_BOOST(CHASSIS_MODE_STOP, cmd_power_boost_enable);
         gimbal2chassis_data.vx = 0.0f;
         gimbal2chassis_data.vy = 0.0f;
         gimbal2chassis_data.w = 0.0f;
@@ -325,7 +322,8 @@ static void send_chassis(void)
     }
 
     // 自由档：照常给速度，但不报状态机（底盘侧据此关闭角度跟随）；其余档位原样报 mode
-    gimbal2chassis_data.enabled = (chassis_drive_free_e == cmd_chassis_drive) ? CHASSIS_MODE_FREE : cmd_mode;
+    const chassis_mode mode_out = (chassis_drive_free_e == cmd_chassis_drive) ? CHASSIS_MODE_FREE : cmd_mode;
+    gimbal2chassis_data.mode_boost = CHASSIS_COMM_PACK_MODE_BOOST(mode_out, cmd_power_boost_enable);
     // 操作者坐标系，底盘侧用共享 CAN2 上的 yaw 反馈自己转车身系
     gimbal2chassis_data.vx = vx_stick;
     gimbal2chassis_data.vy = -vy_stick; // 取反

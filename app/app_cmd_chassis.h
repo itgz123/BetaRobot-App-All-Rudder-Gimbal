@@ -9,7 +9,7 @@
  *   线上帧 = [0xA5][seq][汉明编码区 E][CRC8][0x5A]，N = sizeof(结构体)）
  *============================================*/
 #pragma pack(push, 1)
-/* 云台→底盘（14B）与底盘→云台（12B）各一结构体；两端定义须字节对齐
+/* 云台→底盘（13B）与底盘→云台（12B）各一结构体；两端定义须字节对齐
  * （COMM_DEF 内 _Static_assert 校验 sizeof == 约定线长）。
  * 本板（云台）在 app_cmd.c 收发包，对端定义见 app/all_rudder_chassis/app/app.h。 */
 // 方向定义：vx>0 前；vy>0 左；w>0 俯视逆时针（底盘侧实车已核对：w>0 确实逆时针）
@@ -29,14 +29,18 @@ typedef enum : uint8_t
 
 typedef struct
 {
-    chassis_mode enabled;
+    /* mode 与 power_boost 编码在同一个字节，省 1B：
+     *   bit0~2 = chassis_mode (0~4)
+     *   bit3   = power_boost_enable
+     *   bit4~7 = reserved
+     * 显式位掩码，不依赖编译器 bitfield 布局。 */
+    uint8_t mode_boost;
     // 设定速度：**云台/操作者坐标系**（推前 = 朝云台指向方向），非车身系。
     // 底盘自己从共享 CAN2 上的 yaw DM4310 反馈算 θ，再转到车身系；cmd 不再旋转。
     float vx;
     float vy;
     // 速度前馈 (rad/s，逆时针为正)：仅 normal/hole 跟随云台时填 yaw 指令角速度，其余给 0
     float w;
-    uint8_t power_boost_enable; // 1 = 在基础功率上限上加额外功率（遥控 ch8 第 1 段，由云台转发给底盘）
 } gimbal2chassis_data_t;
 typedef struct
 {
@@ -45,6 +49,12 @@ typedef struct
     float vy;
     float w;
 } chassis2gimbal_data_t;
+#define CHASSIS_COMM_MODE_MASK 0x07u
+#define CHASSIS_COMM_BOOST_BIT 0x08u
+#define CHASSIS_COMM_GET_MODE(data) ((chassis_mode)((data).mode_boost & CHASSIS_COMM_MODE_MASK))
+#define CHASSIS_COMM_GET_BOOST(data) (((data).mode_boost & CHASSIS_COMM_BOOST_BIT) != 0u)
+#define CHASSIS_COMM_PACK_MODE_BOOST(mode, boost) ((uint8_t)(((uint8_t)(mode) & CHASSIS_COMM_MODE_MASK) | (((boost) != 0u) ? CHASSIS_COMM_BOOST_BIT : 0u)))
+
 #pragma pack(pop)
 
 #endif // !__APP_CMD_CHASSIS_H
