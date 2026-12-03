@@ -61,7 +61,7 @@
 /*============================================
  *              三轴轴控（axis_pid_lite）
  *============================================*/
-#define VOFA_GIMBAL_AXIS 1 // 1:pitchup,2:yaw；0 = 不输出轴控 VOFA（由 app 的 CH1~CH25 发）
+#define VOFA_GIMBAL_AXIS 2 // 1:pitchup,2:yaw；0 = 不输出轴控 VOFA（由 app 的 CH1~CH25 发）
 #if VOFA_GIMBAL_AXIS == 0
 #define PITCH_VOFA_ENABLE 0
 #define PITCH_VOFA_BASE_CH 0
@@ -121,14 +121,14 @@
 #define PITCHDOWN_AXIS_INERTIA 0.0f
 
 // yaw（本阶段 FIXED_TORQUE；闭环时 NORMAL 串级，环绕轴误差归一化到 ±π）
-#define YAW_AXIS_STAGE AXIS_LITE_STAGE_FIXED_TORQUE
+#define YAW_AXIS_STAGE AXIS_LITE_STAGE_NORMAL
 #define YAW_TUNE_FREQ_HZ 2.0f // 正弦频率 (Hz)
 #define YAW_TUNE_AMP_RAD 0.2f // 正弦幅值 (rad)
 #define YAW_AXIS_GRAVITY 0.0f // yaw 无重力
-#define YAW_AXIS_INERTIA 0.012f
-#define YAW_POS_KP 1.0f
-#define YAW_VEL_KP 0.5f
-#define YAW_VEL_KI 0.1f
+#define YAW_AXIS_INERTIA 0.016f
+#define YAW_POS_KP 12.0f
+#define YAW_VEL_KP 1.0f
+#define YAW_VEL_KI 2.0f
 #define YAW_VEL_I_LIMIT 0.2f // 积分限幅 (Nm)
 
 /*============================================
