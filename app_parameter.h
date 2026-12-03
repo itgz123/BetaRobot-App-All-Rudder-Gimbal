@@ -61,7 +61,7 @@
 /*============================================
  *              三轴轴控（axis_pid_lite）
  *============================================*/
-#define VOFA_GIMBAL_AXIS 0 // 1:pitchup,2:yaw；0 = 不输出轴控 VOFA（由 app 的 CH1~CH25 发）
+#define VOFA_GIMBAL_AXIS 1 // 1:pitchup,2:yaw；0 = 不输出轴控 VOFA（由 app 的 CH1~CH25 发）
 #if VOFA_GIMBAL_AXIS == 0
 #define PITCH_VOFA_ENABLE 0
 #define PITCH_VOFA_BASE_CH 0
@@ -98,14 +98,14 @@
 #define GIMBAL_ENABLE_RESEND_MS 100u // DM 使能命令重发周期 (ms)：电机晚于 STM 上电时也能进 MIT 模式
 
 // 上 pitch（TUNE 整定中；正定完改 NORMAL：位置环输出速度设定，速度环输出力矩）
-#define PITCHUP_AXIS_STAGE AXIS_LITE_STAGE_FIXED_TORQUE
+#define PITCHUP_AXIS_STAGE AXIS_LITE_STAGE_NORMAL
 /* TUNE 阶段正弦激励（绕延时结束时的实际位置摆动）：
  *   freq ≲ 位置环带宽的 1/3；幅值别超过机械许用范围的一半 */
 // 装车后需要重调
 #define PITCHUP_TUNE_FREQ_HZ 2.0f // 正弦频率 (Hz)
 #define PITCHUP_TUNE_AMP_RAD 0.2f // 正弦幅值 (rad)
-#define PITCHUP_AXIS_GRAVITY 0.3f
-#define PITCHUP_AXIS_INERTIA 0.009f
+#define PITCHUP_AXIS_GRAVITY 0.33f
+#define PITCHUP_AXIS_INERTIA 0.015f
 #define PITCHUP_POS_KP 25.0f
 #define PITCHUP_VEL_KP 0.55f
 #define PITCHUP_VEL_KI 2.0f
@@ -177,7 +177,7 @@
 /* VOFA 调试输出开关：1 = AppGimbalRun 每拍写 CH1~CH25 并发一帧。
  * 通道表见 app_gimbal.c 末尾。⚠ 全工程同一时刻只能有一个 VOFA 发送者，
  * 本开关打开时 lib_motor / axis_pid_lite / BMI088 的 vofa_enable 必须为 0。 */
-#define GIMBAL_VOFA_ENABLE 1
+#define GIMBAL_VOFA_ENABLE 0
 
 /*============================================
  *              底盘（app_cmd 下发）
