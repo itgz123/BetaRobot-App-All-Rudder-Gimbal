@@ -7,7 +7,7 @@
  *   - 下 pitch 放开力矩：重力前馈 + 老代码的 app 层速度环 / 直立偏置（参数见 app_parameter.h）；
  *   - pitchup / yaw 力矩上限仍为 0（零力矩），暂不参与；
  *   - 数据链完整运行：cmd 接收 → 反馈后处理 → IMU 融合 → 状态机 → 三轴给定
- *     → gimbal2cmd 回传，可用 Live Watch / VOFA 观察。
+ *     → gimbal2cmd 回传，可用 Live Watch 观察（VOFA 仅 ESKF 标定模式）。
  *
  * 控制律结构参考 half_rudder_gimbal/app_gimbal（同一套状态机与三轴解算）。
  * TODO 下 pitch 调好后：pitchup / yaw 轴 stage 改 AXIS_LITE_STAGE_NORMAL，
@@ -24,11 +24,9 @@
 // drv / drvlib
 #include "drv_bmi088.h"
 #include "drv_dmmotor.h"
-#include "drv_vofa.h" // VOFA+ JustFloat 遥测（IMU 安装标定）
-#include "drvlib_bmi088_kalman.h"
+#include "drvlib_bmi088_kalman_eskf.h" // BMI088 通信 + 预处理 + 四元数 ESKF（控制用）
 #include "lib_axis_pid_lite.h"
-#include "lib_fsm_table.h"     // 表驱动状态机（云台状态机）
-#include "lib_imu_transform.h" // IMU 系 → 基座系（陀螺/加速度 + 杆臂补偿）
+#include "lib_fsm_table.h" // 表驱动状态机（云台状态机）
 #include "lib_motor.h"
 // lib
 #include "lib_math.h"
@@ -53,27 +51,38 @@ DRV_DMMOTOR_INSTANCE_DEF(yaw_motor); // yaw：DM 电机驱动
 LIB_MOTOR_INSTANCE_DEF(yaw_ctrl);    // yaw：反馈后处理
 static AxisPidLiteInstance yaw_axis; // yaw：轴控
 
-/* IMU：drvlib_bmi088_kalman（内含 BMI088 通信 + 线性卡尔曼姿态融合） */
-BMI088_KALMAN_INSTANCE_DEF(bmi088);
+/* IMU：BMI088 通信实例（app 直接 Register/Config，ESKF 只读不碰硬件） */
+BMI088_INSTANCE_DEF(bmi088_imu);
+
+/* IMU：四元数 ESKF（控制用），与上面的 drv 实例共用同一颗 IMU 的样本 */
+BMI088_KALMAN_ESKF_INSTANCE_DEF(bmi088_eskf);
 
 /*============================================
  *              变量
  *============================================*/
 /* PC 端标定结果（写死进固件；换 IMU / 拆装 / 改安装后必须重新标定并重烧）。
- * TODO 全舵云台 IMU 标定后填：未标定 = 全 0 = 不修正。 */
-static const BMI088_Calib_s s_bmi088_calib = {
-    .gyro = {.bias = {0.0f, 0.0f, 0.0f}},
+ * 整定参数（驱动/噪声/门限/VOFA 开关）在 app_parameter.h 的 IMU 段；
+ * 本表是标定结果，留在 app_gimbal.c。
+ * 用 lib/lib_imu_preproc/tools/bmi088_calib.py 从 ESKF 标定 VOFA（CH1~CH19）的 CSV 生成：
+ *   app_parameter.h: GIMBAL_IMU_VOFA_ENABLE=1（ESKF 自己发 CH1~CH19 标定 VOFA），
+ *   静止录 90~120s（要标温漂则录 30~60min 自热段、温差 >3℃），跑脚本后粘贴到下面。
+ * 本次（2026-12-14）：data/1/vofa+.csv，静止 109s，温度 24.0~26.25℃，参考温度 25.38℃；
+ * 温差只有 2.25℃，tempco 仍为 0，只标了陀螺零偏；要长期 yaw 精度需要补温漂。 */
+static const LibImuCalib_s s_bmi088_calib_eskf = {
+    .gyro =
+        {
+            .bias = {0.001806f, 0.002267f, -0.002425f},
+            .bias_tempco = {0.0f, 0.0f, 0.0f},
+        },
+    .temp_ref = 25.38f,
 };
 
 /* cmd→gimbal：每拍取空（非阻塞），队列空时保留上一拍数据；gimbal→cmd 每拍回传 */
 static cmd2gimbal_data_t gimbal_cmd2gimbal_data = {0};
 static gimbal2cmd_data_t gimbal_app2cmd_data = {0};
 
-/* IMU 系 → 基座系变换（安装矩阵来自 robot_def.h，杆臂 pos = 0） */
-static LibImuTransform_Instance_s s_imu_itf;
-
 /* ================= 重要中间量（每拍在 AppGimbalRun 更新，Live Watch 观察用）================= */
-/* ---- 基座 3 轴姿态（IMU 经安装矩阵换算到基座系后的 ZYX 欧拉角）----
+/* ---- 基座 3 轴姿态（ESKF 的基座系 ZYX 欧拉角）----
  *   gimbal_base_roll  ：横滚 (rad)
  *   gimbal_base_pitch ：俯仰 (rad)，**正 = 低头**
  *   gimbal_base_yaw   ：航向 (rad)，逆时针为正 */
@@ -82,11 +91,6 @@ static float gimbal_base_pitch = 0.0f;
 static float gimbal_base_yaw = 0.0f;
 static float gimbal_base_pitch_rate = 0.0f; // 基座 pitch 角速度 (rad/s)
 static float gimbal_base_yaw_rate = 0.0f;   // 基座 yaw 角速度 (rad/s)
-
-/* ---- IMU 原始姿态（KF 的 IMU 机体系 ZYX 角，含安装倾角；用于和基座姿态对照）---- */
-static float gimbal_imu_roll = 0.0f;
-static float gimbal_imu_pitch = 0.0f;
-static float gimbal_imu_yaw = 0.0f;
 
 /* ---- 关节量 ---- */
 static float gimbal_pitchdown_pos = 0.0f; // 下 pitch 关节位置（编码器处理后，rad）
@@ -312,8 +316,10 @@ void AppGimbalInit(void)
 
     /* ---- 2. 三轴控制核（lib_motor）：开环透传，只做反馈后处理 ----
      * 力矩由 axis 算出，控制核只负责 多圈累加 / 方向 / 速度低通。
-     *   pitch：连续位置（DM 协议 ±π 回绕 → 软件累加成多圈）
-     *   yaw  ：WRAP ±π、span = 0（单圈绝对位置，不做多圈累加，避免累计误差） */
+     *   pitchdown：单圈绝对位置 + 偏置到"倒下端 = 0"，WRAP 折回（行程 < π，
+     *              切点落在机械行程外），与开机姿态 / 是否跨过 ±π 无关
+     *   pitchup  ：连续位置（原始读数 1.18~2.74，不跨 ±π）
+     *   yaw      ：WRAP ±π、span = 0（单圈绝对位置，不做多圈累加，避免累计误差） */
     LibMotor_Config_s pitchdown_ctrl_cfg = {
         .loop_type = LIB_MOTOR_LOOP_OPEN,
         /* 输出方向 NORMAL：正力矩 = 关节位置增大（倒下→直立方向），与老代码同构。
@@ -321,9 +327,15 @@ void AppGimbalInit(void)
          * 本车这个方向是往下压的，所以 PITCHDOWN_AXIS_GRAVITY 取负（见 app_parameter.h）。 */
         .motor_direction = LIB_MOTOR_DIRECTION_NORMAL,    // 输出方向
         .feedback_direction = LIB_MOTOR_DIRECTION_NORMAL, // 反馈方向
-        .position_mode = LIB_MOTOR_POS_CONTINUOUS,
+        /* 下 pitch 跨 ±π：坐标 = wrap(raw - 倒下端点读数 pitchdown_encoder_lye)，
+         * 0 = 倒下、max = 立起（行程由标定的两个端点读数自动推出）。
+         * 行程 < π，WRAP 的切点 ±π 落在机械行程之外，行程内不会跳变；
+         * 多圈计数照算，但整圈会被 WRAP 折掉，所以与开机时停在哪一端无关。 */
+        .position_mode = LIB_MOTOR_POS_WRAP,
+        .angle_limit_min = -GIMBAL_DM_POS_MAX,
+        .angle_limit_max = GIMBAL_DM_POS_MAX,
         .position_span = 2.0f * GIMBAL_DM_POS_MAX,
-        .position_offset = 0.0f,
+        .position_offset = -pitchdown_encoder_lye,
         .lpf_enable = LIB_MOTOR_LPF_ENABLE,
         .lpf_rc = GIMBAL_CTRL_LPF_RC,
         .current_lpf_rc = 0.0f,
@@ -332,7 +344,11 @@ void AppGimbalInit(void)
         .vofa_enable = 0,
     };
 
+    /* ⚠ 不能直接继承下 pitch 的 WRAP/偏置：上 pitch 的原始读数 1.18~2.74 不跨 ±π，
+     * 仍用连续位置、offset = 0，否则 gimbal_pitchup_pos 会整体错位。 */
     LibMotor_Config_s pitchup_ctrl_cfg = pitchdown_ctrl_cfg;
+    pitchup_ctrl_cfg.position_mode = LIB_MOTOR_POS_CONTINUOUS;
+    pitchup_ctrl_cfg.position_offset = 0.0f;
 
     LibMotor_Config_s yaw_ctrl_cfg = {
         .loop_type = LIB_MOTOR_LOOP_OPEN,
@@ -482,51 +498,57 @@ void AppGimbalInit(void)
     };
     BSP_ASSERT_APP_CALL(AxisPidLiteInit(&yaw_axis, &yaw_axis_cfg));
 
-    /* ---- 4.5 IMU 安装变换（IMU 系 → 基座系）----
-     * 三个轴方向见 robot_def.h；杆臂 pos = 0（IMU 在基座原点附近，暂不补杆臂）。
-     * alpha 本阶段不用（零力矩），滤波/限幅都关。 */
-    LibImuTransform_Config_s imu_itf_cfg = {
-        .pos = {.x = 0.0f, .y = 0.0f, .z = 0.0f},
-        .x_axis = GIMBAL_IMU_AXIS_X,
-        .y_axis = GIMBAL_IMU_AXIS_Y,
-        .z_axis = GIMBAL_IMU_AXIS_Z,
+    // ---- 4.5 IMU：BMI088 通信（app 直接 Register/Config，ESKF 只读不碰硬件）----
+    BSP_ASSERT_APP_CALL(BMI088Register(&bmi088_imu));
+    BMI088_Config_s bmi088_imu_cfg = {
+        .spi_e = GIMBAL_BMI088_SPI,
+        .cs_acc_e = GIMBAL_BMI088_CS_ACC,
+        .cs_gyro_e = GIMBAL_BMI088_CS_GYRO,
+        .int_acc_e = GIMBAL_BMI088_INT_ACC,
+        .int_gyro_e = GIMBAL_BMI088_INT_GYRO,
+        .daemon_reload = GIMBAL_BMI088_DAEMON_RELOAD,
+        .daemon_fault = GIMBAL_BMI088_DAEMON_FAULT,
+        .acc_range = GIMBAL_BMI088_ACC_RANGE,
+        .acc_bwp = GIMBAL_BMI088_ACC_BWP,
+        .acc_odr = GIMBAL_BMI088_ACC_ODR,
+        .gyro_range = GIMBAL_BMI088_GYRO_RANGE,
+        .gyro_conf = GIMBAL_BMI088_GYRO_CONF,
+        .work_mode = GIMBAL_BMI088_WORK_MODE,
+        .spi_mode = GIMBAL_BMI088_SPI_MODE,
+        .spi_timeout_ms = GIMBAL_BMI088_SPI_TIMEOUT_MS,
     };
-    BSP_ASSERT_APP_CALL(LibImuTransformInit(&s_imu_itf, &imu_itf_cfg));
+    BSP_ASSERT_APP_CALL(BMI088Config(&bmi088_imu, &bmi088_imu_cfg));
 
-    // ---- 5. IMU：BMI088 + 卡尔曼（注册子模块，Config 时配置硬件）----
-    BSP_ASSERT_APP_CALL(BMI088KalmanRegister(&bmi088));
-    BMI088Kalman_Config_s bmi088_cfg = {
-        .imu =
+    /* ---- 5.5 ESKF 姿态（控制用）----
+     * ESKF 把标定/安装矩阵/姿态一体；bias 冻结 + |ω| 门限是上一轮定位出来的两条
+     * 防护，想复现"零偏被带跑"就把 bias_est_disable 改回 0。参数都在
+     * app_parameter.h 的 IMU 段。 */
+    BMI088KalmanEskf_Config_s eskf_cfg = {
+        .imu = &bmi088_imu,
+        .preproc =
             {
-                .spi_e = SPI_BMI088,
-                .cs_acc_e = GPIO_BMI088_CS_ACCEL,
-                .cs_gyro_e = GPIO_BMI088_CS_GYRO,
-                .int_acc_e = GPIO_BMI088_INT_ACCEL,
-                .int_gyro_e = GPIO_BMI088_INT_GYRO,
-                .daemon_reload = 20,
-                .daemon_fault = DAEMON_FAULT_NONE,
-                .acc_range = BMI088_ACC_RANGE_3G,     // ±3g：云台不会有大加速度，取最小量程换分辨率
-                .acc_bwp = BMI088_ACC_BWP_NORMAL,     // 正常带宽
-                .acc_odr = BMI088_ACC_ODR_400,        // 只做低频倾角校正，够用
-                .gyro_range = BMI088_GYRO_RANGE_2000, // ±2000dps，留余量避免大机动削顶
-                .gyro_conf = BMI088_GYRO_CONF_1000_116,
-                .work_mode = BMI088_MODE_INT, // DRDY 中断驱动读取
-                .spi_mode = BSP_DMA_MODE,     // INT 模式只能用 IT/DMA（BLOCK 会被 Config 拒绝）
-                .spi_timeout_ms = 10,
+                .calib = &s_bmi088_calib_eskf,
+                .mount =
+                    {
+                        .pos = {.x = GIMBAL_IMU_POS_X, .y = GIMBAL_IMU_POS_Y, .z = GIMBAL_IMU_POS_Z},
+                        .x_axis = GIMBAL_IMU_AXIS_X,
+                        .y_axis = GIMBAL_IMU_AXIS_Y,
+                        .z_axis = GIMBAL_IMU_AXIS_Z,
+                    },
+                .temp_lpf_alpha = GIMBAL_IMU_TEMP_LPF_ALPHA,
+                .dt_max = GIMBAL_IMU_DT_MAX,
+                .gyro_gate = GIMBAL_IMU_GYRO_GATE,
             },
-        .calib = &s_bmi088_calib,
-        /* KF 噪声：q_tilt 大 → 跟陀螺；r_tilt 大 → acc 只做慢速绝对定姿。
-         * TODO 抗底盘加减速：参考老代码把 bias_est_disable 置 1、r_tilt 放大到 0.4，
-         *      并加底盘加速度门控（需要 cmd2gimbal 帧带 chassis_vx/vy）。 */
-        .q_tilt = 1e-5f,
-        .q_bias = 0.0f,
-        .r_tilt = 4e-2f,
-        .bias_est_disable = 0,
-        .dt_max = GIMBAL_CTRL_DT_MAX_S,
-        .temp_lpf_alpha = 0.01f,
-        .vofa_enable = 0,
+        .q_att = GIMBAL_IMU_Q_ATT,
+        .q_bg = GIMBAL_IMU_Q_BG,
+        .r_acc = GIMBAL_IMU_R_ACC,
+        .p0_att = GIMBAL_IMU_P0_ATT,
+        .p0_bg = GIMBAL_IMU_P0_BG,
+        .bias_est_disable = GIMBAL_IMU_BIAS_EST_DISABLE,
+        /* 1 = ESKF 自己发 CH1~CH19 标定 VOFA；0 = 不发。 */
+        .vofa_enable = GIMBAL_IMU_VOFA_ENABLE,
     };
-    BSP_ASSERT_APP_CALL(BMI088KalmanConfig(&bmi088, &bmi088_cfg));
+    BSP_ASSERT_APP_CALL(BMI088KalmanEskfConfig(&bmi088_eskf, &eskf_cfg));
 
     // ---- 6. 云台状态机：上电先「失能」，等 cmd 第一帧模式再换档 ----
     LibFsmTableConfig_s gimbal_fsm_cfg = {
@@ -591,6 +613,8 @@ void AppGimbalRun(float dt, uint64_t time_stamp)
     (void)LibMotorSetRef(&yaw_ctrl, 0.0f, &yaw_fb, dt_s);
 
     // ---- 3. 关节/姿态反馈解算 ----
+    /* 下 pitch 已是"相对倒下端的行程"（lib_motor 已用 WRAP + offset 平移、折回）：
+     * 0 = 倒下、pitchdown_position_max = 立起，见 robot_def.h / lib_motor 配置。 */
     gimbal_pitchdown_pos = (float)pitchdown_ctrl.data.position;
     /* 上 pitch 相对下 pitch 的关节角（两轴串联，与老代码同一算法：数据源换成处理后的量） */
     gimbal_pitchup_pos = (float)((pitchup_ctrl.data.position - (double)pitchup_position_0) - (pitchdown_ctrl.data.position - (double)pitchdown_position_min));
@@ -602,43 +626,24 @@ void AppGimbalRun(float dt, uint64_t time_stamp)
     const uint8_t yaw_aligned =
         ((Lib_Math_Fabs(gimbal_yaw_rel) < GIMBAL_YAW_ALIGN_EPS) && (Lib_Math_Fabs(yaw_ctrl.data.speed) < GIMBAL_YAW_ALIGN_SPEED)) ? 1u : 0u;
 
-    // ---- 4. IMU 姿态：读数据 → 标定修正 → KF（全在 drvlib 内部）----
-    BMI088KalmanUpdate(&bmi088);
-    const BMI088Kalman_Data_t imu_data = BMI088KalmanGetData(&bmi088);
-    gimbal_imu_roll = imu_data.euler.roll;
-    gimbal_imu_pitch = imu_data.euler.pitch;
-    gimbal_imu_yaw = imu_data.euler.yaw;
+    // ---- 4. IMU 姿态：ESKF（标定/安装矩阵/姿态在模块内；drv 通信实例由 app 持有）----
+    BMI088KalmanEskfUpdate(&bmi088_eskf);
+    const BMI088KalmanEskf_Data_t eskf_data = BMI088KalmanEskfGetData(&bmi088_eskf);
 
-    /* IMU → 基座：lib_imu_transform 按安装矩阵把陀螺/加速度换到基座系（含杆臂补偿项） */
-    const LibImuTransform_Input_s imu_itf_in = {
-        .gyro = {.x = imu_data.gyro[0], .y = imu_data.gyro[1], .z = imu_data.gyro[2]},
-        .acc = {.x = imu_data.acc[0], .y = imu_data.acc[1], .z = imu_data.acc[2]},
-        .dt = imu_data.dt,
-        .valid = imu_data.valid,
-    };
-    LibImuTransform_Output_s imu_itf_out;
-    (void)LibImuTransformUpdate(&s_imu_itf, &imu_itf_in, &imu_itf_out);
+    gimbal_base_roll = eskf_data.euler.roll;
+    gimbal_base_pitch = eskf_data.euler.pitch;
+    gimbal_base_yaw = eskf_data.euler.yaw;
 
-    /* 基座姿态：v_world = R_wb_imu·v_imu、v_imu = R_{基座←IMU}⁻¹·v_base
-     *   ⇒ R_wb_base = R_wb_imu · R_{基座→IMU} = R_wb_imu · rotᵀ
-     * lib_imu_transform 的 rot 是 IMU→基座（v_base = rot·v_imu），所以这里要转置。
-     * 取出基座 ZYX 角：pitch 正 = 低头，yaw 逆时针为正。 */
-    const matrix3_t r_wb_imu = Lib_Math_Mat3Mul(Lib_Math_Mat3RotationZ(imu_data.euler.yaw),
-                                                Lib_Math_Mat3Mul(Lib_Math_Mat3RotationY(imu_data.euler.pitch), Lib_Math_Mat3RotationX(imu_data.euler.roll)));
-    const matrix3_t r_wb_base = Lib_Math_Mat3Mul(r_wb_imu, Lib_Math_Mat3Transpose(s_imu_itf.rot));
-
-    gimbal_base_pitch =
-        Lib_Math_Atan2(-r_wb_base.data[2][0], Lib_Math_Sqrt(r_wb_base.data[2][1] * r_wb_base.data[2][1] + r_wb_base.data[2][2] * r_wb_base.data[2][2]));
-    gimbal_base_roll = Lib_Math_Atan2(r_wb_base.data[2][1], r_wb_base.data[2][2]);
-    gimbal_base_yaw = Lib_Math_Atan2(r_wb_base.data[1][0], r_wb_base.data[0][0]);
-
-    /* 基座欧拉角速率（陀螺已在 lib 里换到基座系）：
-     *   θ̇ = cosφ·ωy − sinφ·ωz，ψ̇ = (sinφ·ωy + cosφ·ωz)/cosθ */
+    /* 基座欧拉角速率（gyro 已在预处理里换到基座系）：
+     *   θ̇ = cosφ·ωy − sinφ·ωz，ψ̇ = (sinφ·ωy + cosφ·ωz)/cosθ
+     * 用 gyro − bg（当前 bias_est_disable=1，bg 恒 0；以后打开零偏估计也正确）。 */
     float sr_b, cr_b;
     Lib_Math_SinCos(gimbal_base_roll, &sr_b, &cr_b);
     const float cp_b = Lib_Math_Cos(gimbal_base_pitch);
-    gimbal_base_pitch_rate = cr_b * imu_itf_out.gyro.y - sr_b * imu_itf_out.gyro.z;
-    gimbal_base_yaw_rate = (cp_b > 0.1f) ? ((sr_b * imu_itf_out.gyro.y + cr_b * imu_itf_out.gyro.z) / cp_b) : 0.0f;
+    const float gy_b = eskf_data.gyro[1] - eskf_data.bg[1];
+    const float gz_b = eskf_data.gyro[2] - eskf_data.bg[2];
+    gimbal_base_pitch_rate = cr_b * gy_b - sr_b * gz_b;
+    gimbal_base_yaw_rate = (cp_b > 0.1f) ? ((sr_b * gy_b + cr_b * gz_b) / cp_b) : 0.0f;
 
     /* pitchup 末端连杆的世界系 pitch（与 gimbal_base_pitch 同向：**正 = 低头**，0 = 世界水平）：
      *   p = gimbal_pitchup_pos − PITCH_POS_ZERO_OFFSET   （末端相对基座角，向上为正）
@@ -870,7 +875,7 @@ void AppGimbalRun(float dt, uint64_t time_stamp)
      *   pitch_position / pitch_vel ：上 pitch 世界系指向（向上为正，0 = 世界水平，抬头增大）
      *   yaw_position / yaw_vel     ：**基座**世界系航向/角速度（安装矩阵换算后，与 yaw 轴控制同源）
      *   yaw_motor_position / _vel  ：yaw 编码器关节角（cmd 用 `− chassis_gimbal_offset` 算 θ）
-     *   pitch_down_position        ：下 pitch 关节位置（cmd/视觉看位姿） */
+     *   pitch_down_position        ：下 pitch 相对倒下端的行程 (rad，0 = 倒下) */
     gimbal_app2cmd_data.state = gimbal_state;
     gimbal_app2cmd_data.pitch_position = pitch_up_cmd;
     gimbal_app2cmd_data.pitch_vel = pitch_vel_up_cmd;
@@ -881,76 +886,4 @@ void AppGimbalRun(float dt, uint64_t time_stamp)
     gimbal_app2cmd_data.yaw_motor_vel = yaw_ctrl.data.speed;
     xQueueOverwrite(gimbal2cmd_queue_handle, &gimbal_app2cmd_data);
 
-#if (GIMBAL_VOFA_ENABLE == 0) && ((PITCH_VOFA_ENABLE != 0) || (YAW_VOFA_ENABLE != 0))
-    /* 轴控 VOFA 是唯一发送者：通道已由 AxisPidLiteCalculate 写好，这里发一帧 */
-    VofaSend();
-#endif
-
-#if GIMBAL_VOFA_ENABLE
-    /* ---- VOFA 调试 / IMU 安装标定（CH1~CH25）----
-     * 标定用法（本阶段三轴零力矩，可安全手动转）：
-     *   1) 静止段：CH4~CH6 就是陀螺零偏（多帧均值 → 填 s_bmi088_calib.gyro.bias）；
-     *      CH7~CH9 是重力在 IMU 系的投影 → 得到安装的 roll / pitch。
-     *   2) 绕 yaw 轴（云台基座 z 轴）逆时针匀速转：基座角速度 ω_base = (0, 0, ω_yaw)，
-     *      而 IMU 读到 ω_imu = R_base→imu · ω_base ⇒ (CH4, CH5, CH6) = ω_yaw ×
-     *      R_base→imu 的第 3 列。归一化即得"基座 z 轴在 IMU 系的方向"（安装的第三根轴），
-     *      符号用 CH12 的正负核对（逆时针 = 正）。
-     *   3) CH3（世界系航向）与 CH11/CH12 对照，可确认 IMU 与 yaw 轴同号、无镜像。
-     * ⚠ 本块与轴控 VOFA 互斥：打开本块时轴控的 vofa_enable 必须全 0。
-     *
-     *   CH1  euler.roll         rad    IMU 安装 roll（KF）
-     *   CH2  euler.pitch        rad    IMU 安装 pitch（KF，含安装偏置）
-     *   CH3  euler.yaw          rad    世界系航向（yaw 轴转动时变化）
-     *   CH4  gyro_x             rad/s  机体系陀螺
-     *   CH5  gyro_y             rad/s
-     *   CH6  gyro_z             rad/s
-     *   CH7  acc_x              m/s²
-     *   CH8  acc_y              m/s²
-     *   CH9  acc_z              m/s²
-     *   CH10 acc_norm           m/s²
-     *   CH11 yaw 编码器位置     rad    云台相对底盘（对正 = 1.762）
-     *   CH12 yaw 编码器速度     rad/s
-     *   CH13 pitchdown 位置     rad
-     *   CH14 pitchdown 速度     rad/s
-     *   CH15 pitchup 位置       rad    内部关节坐标 x
-     *   CH16 pitchup 速度       rad/s
-     *   CH17 yaw 力矩指令       Nm     本阶段应恒 0
-     *   CH18 pitchdown 力矩     Nm     控制系（位置增大为正），= 下发给 DM 的值
-     *   CH19 pitchup 力矩       Nm     应恒 0
-     *   CH20 pitchdown 姿态给定  rad    状态机的姿态过渡目标（posture_ref）
-     *   CH21 gimbal_state       0~4    0失能 1立起中 2直立 3倒下中 4倒下
-     *   CH22 IMU dt             s      0 = 本帧无新陀螺样本
-     *   CH23 基座 yaw 角速度    rad/s  安装矩阵换算后（与 CH12 对比）
-     *   CH24 gimbal_base_pitch         rad    安装矩阵换算后的基座世界系 pitch（正=低头）
-     *   CH25 任务周期           ms */
-    const float acc_norm = Lib_Math_Sqrt(imu_data.acc[0] * imu_data.acc[0] + imu_data.acc[1] * imu_data.acc[1] + imu_data.acc[2] * imu_data.acc[2]);
-
-    VofaSetChannel(1, imu_data.euler.roll);
-    VofaSetChannel(2, imu_data.euler.pitch);
-    VofaSetChannel(3, imu_data.euler.yaw);
-    VofaSetChannel(4, imu_data.gyro[0]);
-    VofaSetChannel(5, imu_data.gyro[1]);
-    VofaSetChannel(6, imu_data.gyro[2]);
-    VofaSetChannel(7, imu_data.acc[0]);
-    VofaSetChannel(8, imu_data.acc[1]);
-    VofaSetChannel(9, imu_data.acc[2]);
-    VofaSetChannel(10, acc_norm);
-    VofaSetChannel(11, (float)yaw_ctrl.data.position);
-    VofaSetChannel(12, yaw_ctrl.data.speed);
-    VofaSetChannel(13, gimbal_pitchdown_pos);
-    VofaSetChannel(14, pitchdown_ctrl.data.speed);
-    VofaSetChannel(15, gimbal_pitchup_pos);
-    VofaSetChannel(16, pitchup_ctrl.data.speed);
-    VofaSetChannel(17, yaw_motor_setref);
-    VofaSetChannel(18, pitchdown_motor_setref);
-    VofaSetChannel(19, pitchup_motor_setref);
-    VofaSetChannel(20, pitchdown_posture_ref);
-    VofaSetChannel(21, (float)gimbal_state);
-    VofaSetChannel(22, imu_data.dt);
-    VofaSetChannel(23, gimbal_base_yaw_rate);
-    VofaSetChannel(24, gimbal_base_pitch);
-    VofaSetChannel(25, dt_s * 1000.0f);
-
-    VofaSend();
-#endif
 }

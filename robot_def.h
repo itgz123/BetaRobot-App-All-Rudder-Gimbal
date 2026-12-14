@@ -37,24 +37,39 @@
  *              云台机械限位 (rad)
  *============================================*/
 // gimbal限位(rad)
-#define pitchup_position_3 2.960f // 下pitch直立，上pitch最大仰角
-#define pitchup_position_2 2.534f // 下pitch直立，上pitch水平
-#define pitchup_position_1 2.244f // 下pitch直立，上pitch最大俯角
-#define pitchup_position_0 1.168f // 下pitch倒下，上pitch水平
+#define pitchup_position_3 2.740f  // 下pitch直立，上pitch最大仰角
+#define pitchup_position_2 2.218f  // 下pitch直立，上pitch水平
+#define pitchup_position_1 2.000f  // 下pitch直立，上pitch最大俯角
+#define pitchup_position_0 1.1786f // 下pitch倒下，上pitch水平
 
-#define pitchdown_position_max -1.1673f // 直立
-#define pitchdown_position_min -2.5220f // 倒下
+/*============================================
+ *          下 pitch 标定（只改下面两个数）
+ *============================================*/
+/* 下 pitch 电机在**直立 / 倒下**两个机械端点时的 DM 单圈位置读数（±π）。
+ * 机械重装后实测：直立 -2.5546 / 倒下 2.7295。
+ * ⚠ 两个读数可能跨过 +π（本例：倒下 2.7295 → +π → -π → 直立 -2.5546），
+ *   行程 = wrap_pi(直立 - 倒下) = 0.999085 rad (57.24°)，不能直接相减。
+ *   下面的推导宏自动处理回绕，以后换机构/重装只改这两个数即可。 */
+#define pitchdown_encoder_stand (-2.5546f) // 直立端点的电机单圈读数
+#define pitchdown_encoder_lye 2.7295f      // 倒下端点的电机单圈读数
+
+/* 下 pitch 控制坐标 = 相对倒下端的行程（0 = 倒下，+ = 立起），由上面两个读数自动推出：
+ *   行程 = wrap_pi(stand - lye)
+ *   平移 = -lye（app 侧 lib_motor 的 position_offset 直接用 pitchdown_encoder_lye）
+ * 行程 < π，所以两读数最多相差一个整圈；下面在编译期折回，不在控制环里调 fmod。 */
+#define PITCHDOWN_WRAP_PI(x) (((x) > M_PI) ? ((x) - M_2PI) : (((x) < -M_PI) ? ((x) + M_2PI) : (x)))
+#define pitchdown_position_min 0.0f
+#define pitchdown_position_max PITCHDOWN_WRAP_PI(pitchdown_encoder_stand - pitchdown_encoder_lye)
 
 /* 下 pitch **连杆在世界系的角度**（基座水平时，rad，水平 = 0）：
  *   最低点（pitchdown_position_min 处）= 34.053°；
- *   最高点 = 最低点 + 关节行程 × 传动比（pitchdown_link_angle_scale，DM 直驱 = 1）。
- * 例：新标定 pitchdown_position_max/min = −1.1673 / −2.5220 → 行程 1.3547 rad
- *     → 最高点 = 34.053° + 77.619° = 111.672°。
- * 重力前馈用它算 cos（电机零位坐标的 cos 不对），基座倾斜时再扣基座 pitch。 */
-#define pitchdown_link_angle_scale 1.0f                                                         // 关节角 → 连杆角传动比（直驱 = 1；有减速改成实际值）
+ *   最高点 = 最低点 + 关节行程（上面的 pitchdown_position_max）。
+ * 重力前馈用它算 cos（电机零位坐标的 cos 不对），基座倾斜时再扣基座 pitch。
+ * ⚠ mysterious_offset 是旧机构整定值，机械重装后若要精确前馈需重新辨识；
+ *   本轮的 2π 修正不影响它（cos 以 2π 为周期）。 */
 #define pitchdown_link_angle_min (DEG_TO_RAD(34.053f) + pitchdown_link_angle_mysterious_offset) // 34.053°
 #define pitchdown_link_angle_mysterious_offset (-0.2882f)
-#define pitchdown_link_angle_max (pitchdown_link_angle_min + (pitchdown_position_max - pitchdown_position_min) * pitchdown_link_angle_scale)
+#define pitchdown_link_angle_max (pitchdown_link_angle_min + (pitchdown_position_max - pitchdown_position_min))
 
 /* 上 pitch 关节限位，**相对云台基座**：p 向上为正，0 = 上 pitch 水平（下 pitch 直立）。
  * 机械限位本来就是相对基座的，世界系 / cmd 的目标必须先在 gimbal 侧扣掉基座倾角再限幅。 */
@@ -75,9 +90,9 @@
 
 /* ---- IMU 安装（机械结构/标定结果，直接给数值）----
  * IMU 相对基座 = 绕基座 z 轴 90° + 绕 pitch 轴（基座 y）18.11°。
- * 三个方向是 **IMU 的 x/y/z 轴在基座系的方向**（lib_imu_transform 的配置口径，
+ * 三个方向是 **IMU 的 x/y/z 轴在基座系的方向**（lib_imu_preproc 的配置口径，
  * 也就是基座→IMU 矩阵的三行 / IMU→基座矩阵的三列）。
- * 标定来源：app/all_rudder_gimbal/vofa+.csv（静止 + 绕 yaw 轴旋转）。 */
+ * 标定来源：标定模式 VOFA（静止 + 绕 yaw 轴旋转），工具见 lib/lib_imu_preproc/tools/。 */
 #define GIMBAL_IMU_AXIS_X {0.0f, 1.0f, 0.0f}
 #define GIMBAL_IMU_AXIS_Y {-0.95047f, 0.0f, 0.31083f}
 #define GIMBAL_IMU_AXIS_Z {0.31083f, 0.0f, 0.95047f}

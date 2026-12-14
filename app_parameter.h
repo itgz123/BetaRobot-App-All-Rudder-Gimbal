@@ -165,6 +165,48 @@
 #define PITCH_UP2DOWN_KP 0.0f                    // 上→下 pitch 耦合（老代码 0.0）
 
 /*============================================
+ *              IMU（BMI088 + ESKF）
+ *============================================*/
+/* BMI088 通信/采样配置（app 直接 BMI088Register/Config） */
+#define GIMBAL_BMI088_SPI SPI_BMI088
+#define GIMBAL_BMI088_CS_ACC GPIO_BMI088_CS_ACCEL
+#define GIMBAL_BMI088_CS_GYRO GPIO_BMI088_CS_GYRO
+#define GIMBAL_BMI088_INT_ACC GPIO_BMI088_INT_ACCEL
+#define GIMBAL_BMI088_INT_GYRO GPIO_BMI088_INT_GYRO
+#define GIMBAL_BMI088_DAEMON_RELOAD 20
+#define GIMBAL_BMI088_DAEMON_FAULT DAEMON_FAULT_NONE
+#define GIMBAL_BMI088_ACC_RANGE BMI088_ACC_RANGE_3G // ±3g：取最小量程换分辨率
+#define GIMBAL_BMI088_ACC_BWP BMI088_ACC_BWP_NORMAL
+#define GIMBAL_BMI088_ACC_ODR BMI088_ACC_ODR_400
+#define GIMBAL_BMI088_GYRO_RANGE BMI088_GYRO_RANGE_2000
+#define GIMBAL_BMI088_GYRO_CONF BMI088_GYRO_CONF_1000_116
+#define GIMBAL_BMI088_WORK_MODE BMI088_MODE_INT // DRDY 中断驱动读取
+#define GIMBAL_BMI088_SPI_MODE BSP_DMA_MODE     // INT 模式只能用 IT/DMA（BLOCK 会被拒绝）
+#define GIMBAL_BMI088_SPI_TIMEOUT_MS 10
+
+/* 安装杆臂 r = p_IMU − p_基座原点 (m)；安装轴向在 robot_def.h 的
+ * GIMBAL_IMU_AXIS_X/Y/Z（机械常数，由安装标定脚本生成）。 */
+#define GIMBAL_IMU_POS_X 0.0f
+#define GIMBAL_IMU_POS_Y 0.0f
+#define GIMBAL_IMU_POS_Z 0.0f
+
+/* 预处理/ESKF：参数含义见 drvlib_bmi088_kalman_eskf.h；p0_* 的 0 表示用模块缺省 */
+#define GIMBAL_IMU_TEMP_LPF_ALPHA 0.01f
+#define GIMBAL_IMU_DT_MAX GIMBAL_CTRL_DT_MAX_S
+#define GIMBAL_IMU_GYRO_GATE 1.5f
+#define GIMBAL_IMU_Q_ATT 1e-5f
+#define GIMBAL_IMU_Q_BG 0.0f
+#define GIMBAL_IMU_R_ACC 4e-2f
+#define GIMBAL_IMU_P0_ATT 0.0f // 0 = 模块默认 1e-2
+#define GIMBAL_IMU_P0_BG 0.0f  // 0 = 模块默认 1e-4
+#define GIMBAL_IMU_BIAS_EST_DISABLE 1
+
+/* 1 = ESKF 自己发 CH1~CH19 标定 VOFA（传感器系 gyro/acc、温度、生效零偏、
+ * 四元数）；0 = 不发。只用于静止/自热标定，平时保持 0。
+ * ⚠ 打开时其它模块（轴控/电机）的 vofa_enable 必须为 0，它们也会写 CH1~CH19。 */
+#define GIMBAL_IMU_VOFA_ENABLE 0
+
+/*============================================
  *              调试 / 标定
  *============================================*/
 /* 各轴输出力矩硬上限 (Nm)：下发前夹到 ±本值，防止误改参数时某轴突然出力。
@@ -173,11 +215,6 @@
 #define GIMBAL_PITCHDOWN_TORQUE_MAX 10.0f
 #define GIMBAL_PITCHUP_TORQUE_MAX 10.0f
 #define GIMBAL_YAW_TORQUE_MAX 10.0f
-
-/* VOFA 调试输出开关：1 = AppGimbalRun 每拍写 CH1~CH25 并发一帧。
- * 通道表见 app_gimbal.c 末尾。⚠ 全工程同一时刻只能有一个 VOFA 发送者，
- * 本开关打开时 lib_motor / axis_pid_lite / BMI088 的 vofa_enable 必须为 0。 */
-#define GIMBAL_VOFA_ENABLE 0
 
 /*============================================
  *              底盘（app_cmd 下发）

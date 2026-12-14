@@ -42,7 +42,7 @@ typedef struct
     float pitch_vel;           // 上pitch世界系角速度 (rad/s)，向上为正
     float yaw_position;        // yaw轴当前世界系航向 (rad)
     float yaw_vel;             // yaw轴当前世界系航向角速度 (rad/s)
-    float pitch_down_position; // 下pitch轴当前反馈位置 (rad)
+    float pitch_down_position; // 下pitch相对倒下端的行程 (rad)，0 = 倒下
     float yaw_motor_position;  // yaw电机编码器关节角 (rad)，云台相对底盘
     float yaw_motor_vel;       // yaw电机编码器角速度 (rad/s)
 } gimbal2cmd_data_t;

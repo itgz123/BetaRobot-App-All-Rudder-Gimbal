@@ -9,7 +9,7 @@
 #define __APP_CFG_H
 
 /* 锁定 BetaRobot 主仓库版本；未定义或版本不匹配时 BetaRobot_version.h 会 #error */
-#define APP_LOCKED_BETAROBOT_VERSION 20261201170303
+#define APP_LOCKED_BETAROBOT_VERSION 20261214212610
 #include "BetaRobot_version.h"
 
 #include "bsp_map.h"
@@ -42,17 +42,17 @@
 #define LIB_CRC_TABLES_USED    // CRC 常用算法 Flash 表（协议 CRC8 查表加速）
 #define LIB_HAMMING_USED       // 汉明码纠错（PROTO_EXT 的扩展缩短 SECDED 依赖）
 #define LIB_PID_USED           // PID 控制器（lib_motor / axis_pid_lite 依赖）
-#define LIB_LKF_USED           // 通用卡尔曼滤波（BMI088 姿态融合依赖）
+#define LIB_ESKF_USED          // 通用误差状态 KF（ESKF 版 BMI088 模块依赖）
+#define LIB_IMU_PREPROC_USED   // IMU 预处理（标定→安装矩阵/杆臂→质量指标）
 #define LIB_MOTOR_USED         // 三级级联 PID + 反馈后处理（云台三轴控制核）
 #define LIB_AXIS_PID_LITE_USED // 单轴位置+速度串级 PID 关节控制（云台三轴轴控）
-#define LIB_IMU_TRANSFORM_USED // IMU 系 → 目标系变换 + 加速度计杆臂补偿（云台基座系）
 
 /* ---- 驱动 ---- */
-#define DRV_BUZZER_USED           // 蜂鸣器驱动（报警与音乐仲裁）
-#define DRV_SBUS_USED             // SBUS 遥控器
-#define DRV_DMMOTOR_USED          // DM 电机（纯协议驱动，云台三轴）
-#define DRV_BMI088_USED           // BMI088 IMU 驱动
-#define DRVLIB_BMI088_KALMAN_USED // BMI088 通信 + 线性卡尔曼姿态
+#define DRV_BUZZER_USED                // 蜂鸣器驱动（报警与音乐仲裁）
+#define DRV_SBUS_USED                  // SBUS 遥控器
+#define DRV_DMMOTOR_USED               // DM 电机（纯协议驱动，云台三轴）
+#define DRV_BMI088_USED                // BMI088 IMU 驱动
+#define DRVLIB_BMI088_KALMAN_ESKF_USED // BMI088 通信 + 预处理 + 四元数 ESKF（控制用）
 
 /* ---- 通信与系统服务 ---- */
 #define DAEMON_USED   // Daemon 看门狗
@@ -73,6 +73,7 @@
 #define HAL_CONFIG_NAME DM_MC02
 
 #define VOFA_UART UART_10
+#define VOFA_CHANNELS 19 // ESKF 标定 VOFA（CH1~CH19；app 本身不再发 VOFA）
 
 /*============================================
  *              其他参数
