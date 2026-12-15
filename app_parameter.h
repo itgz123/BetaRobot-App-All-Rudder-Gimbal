@@ -61,7 +61,7 @@
 /*============================================
  *              三轴轴控（axis_pid_lite）
  *============================================*/
-#define VOFA_GIMBAL_AXIS 2 // 1:pitchup,2:yaw；0 = 不输出轴控 VOFA（由 app 的 CH1~CH25 发）
+#define VOFA_GIMBAL_AXIS 2 // 1:pitchup,2:yaw；0 = 轴控不发 VOFA（模块写通道，app 统一 VofaSend）
 #if VOFA_GIMBAL_AXIS == 0
 #define PITCH_VOFA_ENABLE 0
 #define PITCH_VOFA_BASE_CH 0
@@ -90,6 +90,8 @@
 #define YAW_VOFA_POS_BASE_CH 13
 #define YAW_VOFA_VEL_BASE_CH 19
 #endif
+/* 轴控 BASE 块占 CH1~12；不要打开 POS/VEL PID 块（从 CH13 起，会超出 VOFA_CHANNELS=19）。
+ * ESKF 标定同样占 CH1~19，与轴控 VOFA 不能同时开（下方 #error）。 */
 
 /* 三轴阶段：pitchdown 用 FIXED_TORQUE + app 层速度环（老代码同款），
  *   pitchup 现在是 TUNE（正弦激励整定位置/速度环 PID，正弦参数见 PITCHUP_TUNE_*），
@@ -142,18 +144,18 @@
 /* 姿态过渡角速度 (rad/s)：下 pitch 的速度环给定；上 pitch 位置设定的限速与前馈 */
 #define GIMBAL_POSTURE_SLEW_RATE 2.0f
 
-/* "yaw 与底盘对正"判据：|θ| 与 |yaw 速度| 同时小于阈值才允许主动倒下
- * （折叠前必须先对正，否则会别住/扫到车体）。 */
-/* yaw 过洞窗口（robot_def.h 的 chassis_gimbal_offset_min/max）的补充：
- *   - 底盘朝向估计只在"基本不受力"时更新：yaw 编码器与 IMU 之间有传动柔性，
- *     实测 (IMU − 编码器) 与力矩相关系数 −0.79，出力时估计会偏 ~0.13 rad/Nm，
- *     窗口跟着力矩抖 → 目标抖 → 撞限位后"反弹"；
- *   - 窗口外给一个明确的回窗口速度前馈，光靠位置环小误差顶不动静摩擦（限幅会失效）。 */
-#define GIMBAL_YAW_CHASSIS_LOAD_NM 0.15f    // 判定"不受力"的力矩阈值 (Nm)
-#define GIMBAL_YAW_WINDOW_RETURN_SPEED 0.3f // 回窗口的速度前馈 (rad/s)
+/* 倒下许可：直接看 yaw 编码器关节角 θ 是否在 yaw 过洞软件限位
+ * [YAW_HOLE_LIMIT_MIN, YAW_HOLE_LIMIT_MAX] 内（robot_def.h），不再有独立的
+ * 角度门限和 yaw 速度门限。 */
+/* yaw 过洞限位已移到 cmd：cmd 直接用 gimbal 反馈的 yaw_position（IMU 世界系）
+ * 和 yaw_motor_position（yaw 编码器）算底盘朝向估计并夹指令，不再使用
+ * 原来的“低力矩才更新底盘朝向估计 / 回窗口速度前馈”。同步带柔性通过
+ * robot_def.h 的 YAW_HOLE_LIMIT_DIV 缩小软件限位留余量。 */
 
-#define GIMBAL_YAW_ALIGN_EPS 0.105f   // 6°
-#define GIMBAL_YAW_ALIGN_SPEED 0.175f // 10°/s
+/* cmd 过洞限位时，gimbal 速度前馈：限幅时用窗口边沿速度（IMU yaw rate − 编码器角速度），
+ * 未限幅时用规划器速度；两者统一做一阶低通，压住同步带 ~54Hz 分量并磨平切换。
+ * 10ms（截止约 16Hz）。太小压不住 54Hz，太大会让云台跟窗口边沿有滞后。 */
+#define YAW_HOLE_SPEED_LPF_TAU_S 0.01f
 
 /* app 层下 pitch 附加力矩（现在开始调下 pitch，先用老代码的整定值）：
  *   上升/下降速度环增益 (Nm/(rad/s))、直立时固定偏置 (Nm)、上→下 pitch 耦合系数 */
@@ -201,10 +203,14 @@
 #define GIMBAL_IMU_P0_BG 0.0f  // 0 = 模块默认 1e-4
 #define GIMBAL_IMU_BIAS_EST_DISABLE 1
 
-/* 1 = ESKF 自己发 CH1~CH19 标定 VOFA（传感器系 gyro/acc、温度、生效零偏、
- * 四元数）；0 = 不发。只用于静止/自热标定，平时保持 0。
- * ⚠ 打开时其它模块（轴控/电机）的 vofa_enable 必须为 0，它们也会写 CH1~CH19。 */
+/* 1 = ESKF 写 CH1~CH19 标定数据（传感器系 gyro/acc、温度、生效零偏、四元数），
+ *     不自己发帧，由 app 末尾统一 VofaSend；0 = 不写。只用于静止/自热标定，平时保持 0。
+ * ⚠ 打开时 VOFA_GIMBAL_AXIS 必须设 0（yaw 轴控基础块也写 CH1~CH12），否则通道冲突。 */
 #define GIMBAL_IMU_VOFA_ENABLE 0
+
+#if (VOFA_GIMBAL_AXIS != 0) && GIMBAL_IMU_VOFA_ENABLE
+#error "VOFA: VOFA_GIMBAL_AXIS 与 GIMBAL_IMU_VOFA_ENABLE 不能同时开（共用 CH1~CH19）"
+#endif
 
 /*============================================
  *              调试 / 标定

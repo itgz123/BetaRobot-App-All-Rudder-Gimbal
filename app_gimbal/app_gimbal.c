@@ -7,7 +7,8 @@
  *   - 下 pitch 放开力矩：重力前馈 + 老代码的 app 层速度环 / 直立偏置（参数见 app_parameter.h）；
  *   - pitchup / yaw 力矩上限仍为 0（零力矩），暂不参与；
  *   - 数据链完整运行：cmd 接收 → 反馈后处理 → IMU 融合 → 状态机 → 三轴给定
- *     → gimbal2cmd 回传，可用 Live Watch 观察（VOFA 仅 ESKF 标定模式）。
+ *     → gimbal2cmd 回传，可用 Live Watch 观察。
+ *     VOFA：各模块只写通道，app 末尾统一 VofaSend（ESKF 标定/轴控遥测共用 CH1~19）。
  *
  * 控制律结构参考 half_rudder_gimbal/app_gimbal（同一套状态机与三轴解算）。
  * TODO 下 pitch 调好后：pitchup / yaw 轴 stage 改 AXIS_LITE_STAGE_NORMAL，
@@ -24,6 +25,7 @@
 // drv / drvlib
 #include "drv_bmi088.h"
 #include "drv_dmmotor.h"
+#include "drv_vofa.h"                  // JustFloat 遥测（模块写通道，app 末尾统一 VofaSend）
 #include "drvlib_bmi088_kalman_eskf.h" // BMI088 通信 + 预处理 + 四元数 ESKF（控制用）
 #include "lib_axis_pid_lite.h"
 #include "lib_fsm_table.h" // 表驱动状态机（云台状态机）
@@ -192,6 +194,7 @@ typedef struct
     gimbal_mode mode_last;         // 上一拍模式（边沿检测）
     gimbal_posture_e posture;      // 本拍由位置解出的实际姿态（守卫读它）
     gimbal_posture_e posture_last; // 上一拍姿态（边沿检测）
+    uint8_t fall_permitted_last;   // 上一拍倒下许可（许可 0→1 时也要派发 FSM，才能进 FALLING）
 } GimbalFsmCtx_s;
 
 static GimbalFsmCtx_s gimbal_fsm_ctx;
@@ -199,7 +202,9 @@ static LibFsmTableInstance_s gimbal_fsm;
 
 /*---------------- 守卫 ----------------*/
 /* 守卫必须无副作用且幂等（同一 from/event 的多条规则会依次求值）。
- * 下面五个条件互斥，故表内先后只决定"失能优先"这一条语义。 */
+ * 各守卫互斥，表内先后只决定"失能优先"这一条语义。
+ * mode HOLE 且尚未允许倒下时 NeedFall 不成立：机构已直立时由 StandReached 保持 STAND
+ * （等 yaw 对正），不会提前进入 FALLING 触发 yaw 过洞限位。 */
 static bool GimbalFsmGuardDisable(void *ctx, const void *event_data)
 {
     (void)event_data;
@@ -215,13 +220,21 @@ static bool GimbalFsmGuardStandReached(void *ctx, const void *event_data)
 {
     (void)event_data;
     const GimbalFsmCtx_s *c = (const GimbalFsmCtx_s *)ctx;
-    return (GIMBAL_MODE_STAND == c->mode) && (gimbal_posture_stand_e == c->posture);
+    if ((GIMBAL_MODE_STAND == c->mode) && (gimbal_posture_stand_e == c->posture))
+    {
+        return true;
+    }
+    /* HOLE 等对正：还没允许倒下时，只要还没到下端点，就把状态放到 STAND
+     * （直立或先回直立）。这样 cmd 的过洞 yaw 限位（FALLING/RISING/LYING 才生效）
+     * 不会提前夹指令，云台可以保持 yaw 不动，让底盘的 HOLE 跟随把车身转到对正位置。 */
+    return (GIMBAL_MODE_HOLE == c->mode) && (gimbal_posture_lye_e != c->posture) && (gimbal_fall_permitted == 0u);
 }
 static bool GimbalFsmGuardNeedFall(void *ctx, const void *event_data)
 {
     (void)event_data;
     const GimbalFsmCtx_s *c = (const GimbalFsmCtx_s *)ctx;
-    return (GIMBAL_MODE_HOLE == c->mode) && (gimbal_posture_lye_e != c->posture);
+    /* 只有 yaw 对正、倒下许可已经锁存后才允许进入 FALLING。 */
+    return (GIMBAL_MODE_HOLE == c->mode) && (gimbal_posture_lye_e != c->posture) && (gimbal_fall_permitted != 0u);
 }
 static bool GimbalFsmGuardLyeReached(void *ctx, const void *event_data)
 {
@@ -231,8 +244,8 @@ static bool GimbalFsmGuardLyeReached(void *ctx, const void *event_data)
 }
 
 /*---------------- 转移表 ----------------*/
-/* 源状态一律通配：五条守卫已把 (目标姿态 × 实际姿态) 完全划分，落点唯一；
- * 表顺序 = 优先级，失能排最前（cmd 说 stop 时无论机构在哪都直接进失能）。 */
+/* 源状态一律通配：各守卫互斥，表顺序 = 优先级，失能排最前（cmd 说 stop 时无论机构
+ * 在哪都直接进失能）。mode HOLE 未许可倒下的中途姿态可能没有转移，保持当前状态。 */
 static const LibFsmTableTransition_s gimbal_fsm_table[] = {
     {LIB_FSM_TABLE_ANY_STATE, gimbal_ev_update_e, GIMBAL_STATE_DISABLE_e, GimbalFsmGuardDisable, NULL, LIB_FSM_TABLE_TRANS_EXTERNAL},
     {LIB_FSM_TABLE_ANY_STATE, gimbal_ev_update_e, GIMBAL_STATE_RISING_e, GimbalFsmGuardNeedRise, NULL, LIB_FSM_TABLE_TRANS_EXTERNAL},
@@ -243,8 +256,8 @@ static const LibFsmTableTransition_s gimbal_fsm_table[] = {
 LIB_FSM_TABLE_CHECK_TABLE(gimbal_fsm_table);
 
 /*---------------- 每拍推进 ----------------*/
-/* 姿态是 (模式, 位置) 的函数，但换状态的两条边（cmd 换档、机构到位）各自只在**变化**时
- * 派发：否则同值也走一次外部转移（退出+进入各跑一遍）。 */
+/* 状态是 (模式, 位置, 倒下许可) 的函数；这些量**变化**时才派发，避免同值反复走外部转移。
+ * 倒下许可也必须参与边沿检测：HOLE 等待对正时，许可从 0→1 本身就要触发 STAND→FALLING。 */
 static void GimbalFsmUpdate(gimbal_mode mode, float pitchdown_pos)
 {
     gimbal_fsm_ctx.mode = mode;
@@ -257,11 +270,13 @@ static void GimbalFsmUpdate(gimbal_mode mode, float pitchdown_pos)
     {
         gimbal_fsm_ctx.posture = gimbal_posture_lye_e;
     }
-    if ((mode != gimbal_fsm_ctx.mode_last) || (gimbal_fsm_ctx.posture != gimbal_fsm_ctx.posture_last))
+    if ((mode != gimbal_fsm_ctx.mode_last) || (gimbal_fsm_ctx.posture != gimbal_fsm_ctx.posture_last) ||
+        (gimbal_fall_permitted != gimbal_fsm_ctx.fall_permitted_last))
     {
         LibFsmTableDispatch(&gimbal_fsm, gimbal_ev_update_e, NULL);
         gimbal_fsm_ctx.mode_last = mode;
         gimbal_fsm_ctx.posture_last = gimbal_fsm_ctx.posture;
+        gimbal_fsm_ctx.fall_permitted_last = gimbal_fall_permitted;
     }
 }
 
@@ -545,7 +560,7 @@ void AppGimbalInit(void)
         .p0_att = GIMBAL_IMU_P0_ATT,
         .p0_bg = GIMBAL_IMU_P0_BG,
         .bias_est_disable = GIMBAL_IMU_BIAS_EST_DISABLE,
-        /* 1 = ESKF 自己发 CH1~CH19 标定 VOFA；0 = 不发。 */
+        /* 1 = ESKF 写 CH1~CH19 标定数据（不自己发帧；app 末尾统一 VofaSend）；0 = 不写。 */
         .vofa_enable = GIMBAL_IMU_VOFA_ENABLE,
     };
     BSP_ASSERT_APP_CALL(BMI088KalmanEskfConfig(&bmi088_eskf, &eskf_cfg));
@@ -625,11 +640,13 @@ void AppGimbalRun(float dt, uint64_t time_stamp)
                                  (double)(pitchdown_position_max - pitchdown_position_min));
 
     /* yaw 相对底盘前进方向的夹角 θ（编码器关节角，不是世界系航向）：
-     * ① 倒下许可要用它；② 底盘跟随的目标偏角也用它。
-     * 机械零位：对正时 yaw 原始位置 = 1.762 rad（见 robot_def.h 的 chassis_gimbal_offset）。 */
+     * ① 倒下许可直接用它判断是否在下面这组 yaw 限位内；② 底盘跟随的目标偏角也用它；
+     * ③ 过洞窗口以它为零位基准。
+     * 机械零位：chassis_gimbal_offset = 过洞左右最远读数的中点（robot_def.h）。 */
     gimbal_yaw_rel = Lib_Math_WrapAngleNegPIToPI((float)yaw_ctrl.data.position - chassis_gimbal_offset);
-    const uint8_t yaw_aligned =
-        ((Lib_Math_Fabs(gimbal_yaw_rel) < GIMBAL_YAW_ALIGN_EPS) && (Lib_Math_Fabs(yaw_ctrl.data.speed) < GIMBAL_YAW_ALIGN_SPEED)) ? 1u : 0u;
+    /* 倒下许可直接复用 yaw 过洞软件限位范围 [YAW_HOLE_LIMIT_MIN, YAW_HOLE_LIMIT_MAX]：
+     * 只要编码器关节角 θ 在这个范围内就允许倒下，不另设角度/速度门限。 */
+    const uint8_t yaw_aligned = ((gimbal_yaw_rel >= YAW_HOLE_LIMIT_MIN) && (gimbal_yaw_rel <= YAW_HOLE_LIMIT_MAX)) ? 1u : 0u;
 
     // ---- 4. IMU 姿态：ESKF（标定/安装矩阵/姿态在模块内；drv 通信实例由 app 持有）----
     BMI088KalmanEskfUpdate(&bmi088_eskf);
@@ -693,7 +710,8 @@ void AppGimbalRun(float dt, uint64_t time_stamp)
     gimbal_state = (gimbal_state_e)LibFsmTableCurrent(&gimbal_fsm);
 
     /* 倒下许可：hole 档且 yaw 与底盘对正后锁存；离开 hole 档重新解禁。
-     * 一旦锁存，中途 θ 抖动/底盘被挡住也继续把倒下走完，避免停在半路。 */
+     * 未许可前 FSM 不进入 FALLING（已直立时保持 STAND），cmd 的 yaw 限位不会提前生效；
+     * 底盘在 HOLE 档跟随对正后才允许倒下。一旦锁存，中途 θ 抖动/底盘被挡住也继续走完。 */
     if (GIMBAL_MODE_HOLE != gimbal_cmd2gimbal_data.mode)
     {
         gimbal_fall_permitted = 0;
@@ -842,7 +860,7 @@ void AppGimbalRun(float dt, uint64_t time_stamp)
         }
     }
 
-    // setref-yaw：外部设定值来自 cmd（世界系 yaw）
+    // setref-yaw：外部设定值来自 cmd（世界系 yaw；过洞限位已在 cmd 用 IMU + yaw 编码器夹好）
     if (yaw_on)
     {
         gimbal_yaw_ref = (AxisLiteRef_s){
@@ -878,7 +896,7 @@ void AppGimbalRun(float dt, uint64_t time_stamp)
     /* 坐标系与 cmd 一致：
      *   pitch_position / pitch_vel ：上 pitch 世界系指向（向上为正，0 = 世界水平，抬头增大）
      *   yaw_position / yaw_vel     ：**基座**世界系航向/角速度（安装矩阵换算后，与 yaw 轴控制同源）
-     *   yaw_motor_position / _vel  ：yaw 编码器关节角（cmd 用 `− chassis_gimbal_offset` 算 θ）
+     *   yaw_motor_position / _vel  ：yaw 编码器关节角（底盘侧用 `− chassis_gimbal_offset` 算 θ）
      *   pitch_down_position        ：下 pitch 相对倒下端的行程 (rad，0 = 倒下) */
     gimbal_app2cmd_data.state = gimbal_state;
     gimbal_app2cmd_data.pitch_position = pitch_up_cmd;
@@ -889,4 +907,9 @@ void AppGimbalRun(float dt, uint64_t time_stamp)
     gimbal_app2cmd_data.yaw_motor_position = (float)yaw_ctrl.data.position;
     gimbal_app2cmd_data.yaw_motor_vel = yaw_ctrl.data.speed;
     xQueueOverwrite(gimbal2cmd_queue_handle, &gimbal_app2cmd_data);
+
+    /* ---- 10. VOFA：各模块只写通道，这里统一发帧 ---- */
+#if (VOFA_GIMBAL_AXIS != 0) || GIMBAL_IMU_VOFA_ENABLE
+    VofaSend();
+#endif
 }

@@ -228,9 +228,78 @@ static void input_update(void)
     input_sbus();
 }
 
+/* yaw 过洞（非直立状态）指令限幅：只用 gimbal 反馈的两路量
+ *   yaw_position        IMU 世界系 yaw
+ *   yaw_motor_position  yaw 电机单圈编码器（raw）
+ * 算 θ = wrap(raw - chassis_gimbal_offset)，底盘朝向估计 = wrap(IMU yaw - θ)，
+ * 再把 cmd 的 yaw 指令相对该朝向的关节角夹到 [YAW_HOLE_LIMIT_MIN, YAW_HOLE_LIMIT_MAX]。
+ * 这是“直接对角度限幅”：不读底盘速度，也不做低力矩门控/底盘朝向滤波。
+ * 仅在云台反馈状态为 RISING/FALLING/LYING 时生效；直立态不限幅。
+ * GYRO→HOLE 等待 yaw 对正时 gimbal 保持 STAND（等 fall_permitted），因此这里不会
+ * 提前夹指令，底盘的 HOLE 跟随可以先把车身转到对正位置。
+ * 与 pitch 的位置限幅对齐：本拍被夹时把 yaw 规划器累加器拉回限位值，避免摇杆
+ * 持续打满时积分饱和（反方向输入仍立即恢复）。
+ * 注意：限位后的目标位置在窗口边沿，边沿本身随底盘/柔性转动（C_est_dot =
+ * IMU yaw rate − 编码器角速度）。本拍被夹时必须把速度前馈设成这个边沿速度，
+ * 不能清 0，也不能继续用规划器速度：清 0/恢复会在边沿上高频切换（实测 ~54 Hz），
+ * 速度环来回打力矩，就是持续旋转时的震动声。限幅/未限幅的速度前馈统一做一阶
+ * 低通，既压住同步带 ~54 Hz 的边沿速度分量，也把切换时的速度阶梯磨平。 */
+static void yaw_cmd_limit_in_hole(PlannerOutput_s *out, float dt)
+{
+    /* 窗口边沿速度前馈滤波器（仅非直立状态有效；离开状态时重新初始化）。 */
+    static float yaw_edge_rate_lpf = 0.0f;
+    static uint8_t yaw_edge_rate_valid = 0;
+
+    const gimbal_state_e state = cmd_gimbal2cmd_data.state;
+    const uint8_t in_hole = ((GIMBAL_STATE_RISING_e == state) || (GIMBAL_STATE_FALLING_e == state) || (GIMBAL_STATE_LYING_e == state)) ? 1u : 0u;
+    if (!in_hole)
+    {
+        yaw_edge_rate_valid = 0;
+        return;
+    }
+
+    /* 窗口边沿 = 底盘朝向估计 C_est = IMU yaw − θ；它的导数就是两路反馈速度之差。 */
+    const float edge_rate = cmd_gimbal2cmd_data.yaw_vel - cmd_gimbal2cmd_data.yaw_motor_vel;
+
+    const float yaw_joint = Lib_Math_WrapAngleNegPIToPI(cmd_gimbal2cmd_data.yaw_motor_position - chassis_gimbal_offset);
+    const float chassis_heading = Lib_Math_WrapAngleNegPIToPI(cmd_gimbal2cmd_data.yaw_position - yaw_joint);
+    const float yaw_err = Lib_Math_WrapAngleNegPIToPI(out->position - chassis_heading);
+    const float yaw_err_limited = Lib_Math_Clamp(yaw_err, YAW_HOLE_LIMIT_MIN, YAW_HOLE_LIMIT_MAX);
+
+    /* 限幅时目标位置在窗口边沿，速度前馈应为边沿导数；未限幅时仍是规划器速度。
+     * 两种状态都过同一个一阶低通：既压住同步带 ~54Hz 的边沿速度分量，也把
+     * 限幅/未限幅来回切换时的速度前馈阶梯磨平（原来 0/规划器速度切换会震）。 */
+    float target_speed = out->speed;
+    if (yaw_err_limited != yaw_err)
+    {
+        const float yaw_cmd = chassis_heading + yaw_err_limited;
+        out->position = Lib_Math_WrapAngleNegPIToPI(yaw_cmd);
+        yaw_planner.ref_position = out->position;
+        target_speed = edge_rate;
+    }
+
+    const float old_lpf = yaw_edge_rate_lpf;
+    const uint8_t lpf_was_valid = yaw_edge_rate_valid;
+    if (!yaw_edge_rate_valid)
+    {
+        yaw_edge_rate_lpf = target_speed;
+        yaw_edge_rate_valid = 1;
+    }
+    else if (dt > 0.0f)
+    {
+        const float alpha = dt / (YAW_HOLE_SPEED_LPF_TAU_S + dt);
+        yaw_edge_rate_lpf += alpha * (target_speed - yaw_edge_rate_lpf);
+    }
+    out->speed = yaw_edge_rate_lpf;
+    /* 加速度前馈同步用低通后速度的差分，避免在限幅/未限幅之间跟着规划器加速度
+     * (±max_acc) 来回跳，给速度环再叠一层 54Hz 的惯量前馈扰动。首次进洞/滤波
+     * 刚初始化时直接给 0，避免用旧滤波器状态算出一次假的大加速度尖峰。 */
+    out->acceleration = (lpf_was_valid && (dt > 0.0f)) ? ((yaw_edge_rate_lpf - old_lpf) / dt) : 0.0f;
+}
+
 /*======== 发送层：全局变量 → 各执行器 =========*/
 // 给云台（队列）：全局输入 → 位置/速度/加速度
-static void send_gimbal(void)
+static void send_gimbal(float dt)
 {
     // 默认：失能（mode 由状态机给，stop 时 motor 侧不动作）+ 设定值清零
     cmd_cmd2gimbal_data.mode = gimbal_mode_from_cmd();
@@ -277,12 +346,17 @@ static void send_gimbal(void)
     // 取反：yaw 已约定逆时针为正（gimbal 端电机方向镜像），此处补偿以保持摇杆物理转向不变
     in.target_cmd = channel_deadzone(-cmd_gimbal_yaw_channel);
     PlannerCalculate(&yaw_planner, &in, &out);
+    const float yaw_rate_cmd_raw = out.speed;
+    /* 过洞限位：用 gimbal 反馈的 IMU yaw + yaw 编码器直接算关节角，夹 cmd 指令。
+     * 位移/速度被夹时 yaw_cmd_limit_in_hole 会回写规划器累加器，避免继续积分。 */
+    yaw_cmd_limit_in_hole(&out, dt);
     cmd_cmd2gimbal_data.yaw_x = out.position;
     cmd_cmd2gimbal_data.yaw_v = out.speed;
     cmd_cmd2gimbal_data.yaw_a = out.acceleration;
-    // 底盘跟随前馈：取规划器输出的轨迹速度（而不是摇杆原值），底盘与云台走同一条
-    // 加减速曲线，起步/收手时也不会一个已减速、一个还在冲
-    cmd_gimbal_yaw_rate_cmd = (CHASSIS_MODE_STOP == cmd_mode) ? 0.0f : out.speed;
+    // 底盘跟随前馈：用**限幅前**的规划器速度。云台指令到窗口边沿时，云台自己的
+    // 速度前馈会被清零，但底盘仍要按操作者要求的角速度转，才能把相对角带回窗口内；
+    // 若这里用限幅后的 out.speed，底盘 w 会被清零，整车就转不动。
+    cmd_gimbal_yaw_rate_cmd = (CHASSIS_MODE_STOP == cmd_mode) ? 0.0f : yaw_rate_cmd_raw;
 
     xQueueOverwrite(cmd2gimbal_queue_handle, &cmd_cmd2gimbal_data);
 }
@@ -322,7 +396,13 @@ static void send_chassis(void)
     }
 
     // 自由档：照常给速度，但不报状态机（底盘侧据此关闭角度跟随）；其余档位原样报 mode
-    const chassis_mode mode_out = (chassis_drive_free_e == cmd_chassis_drive) ? CHASSIS_MODE_FREE : cmd_mode;
+    chassis_mode mode_out = (chassis_drive_free_e == cmd_chassis_drive) ? CHASSIS_MODE_FREE : cmd_mode;
+    /* HOLE→GYRO：云台还在起立/未直立时，底盘先不要进小陀螺（否则底盘先转，
+     * yaw 因过洞限位跟着底盘转到直立）。等云台反馈 state=STAND 后再把 GYRO 发给底盘。 */
+    if ((CHASSIS_MODE_GYRO == mode_out) && (GIMBAL_STATE_STAND_e != cmd_gimbal2cmd_data.state))
+    {
+        mode_out = CHASSIS_MODE_NORMAL;
+    }
     gimbal2chassis_data.mode_boost = CHASSIS_COMM_PACK_MODE_BOOST(mode_out, cmd_power_boost_enable);
     // 操作者坐标系，底盘侧用共享 CAN2 上的 yaw 反馈自己转车身系
     gimbal2chassis_data.vx = vx_stick;
@@ -333,11 +413,11 @@ static void send_chassis(void)
 }
 
 /* 3. 把统一的全局变量发送给其他模块（shoot，gimbal，chassis，visual） */
-static void send_all(void)
+static void send_all(float dt)
 {
     // TODO 视觉 / shoot 链路接入后在这里补 send_vision() / send_shoot()
-    send_gimbal();  // 给云台（队列）
-    send_chassis(); // 给底盘（CAN）
+    send_gimbal(dt); // 给云台（队列）
+    send_chassis();  // 给底盘（CAN）
 }
 
 /*============================================
@@ -417,7 +497,6 @@ void AppCmdInit(void)
 
 void AppCmdRun(float dt, uint64_t time_stamp)
 {
-    (void)dt;
     (void)time_stamp;
     // 1. 收集反馈
     feedback_update();
@@ -426,5 +505,5 @@ void AppCmdRun(float dt, uint64_t time_stamp)
     input_update();
 
     // 3. 统一上下文 → 各执行器设定值并发送
-    send_all();
+    send_all(dt);
 }

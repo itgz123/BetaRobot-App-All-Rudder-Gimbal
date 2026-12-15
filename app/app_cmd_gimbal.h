@@ -53,7 +53,7 @@ typedef struct
     float pitch_x;    // 上pitch设定位置 (rad)，向上为正（0 = 世界水平）
     float pitch_v;    // 上pitch设定速度 (rad/s)，向上为正
     float pitch_a;    // 上pitch设定加速度 (rad/s²)，向上为正
-    float yaw_x;      // yaw轴设定位置 (rad，世界系)
+    float yaw_x;      // yaw轴设定位置 (rad，世界系；过洞时已在 cmd 限幅)
     float yaw_v;      // yaw轴设定速度 (rad/s，世界系)
     float yaw_a;      // yaw轴设定加速度 (rad/s²，世界系)
 } cmd2gimbal_data_t;

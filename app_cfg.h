@@ -73,7 +73,7 @@
 #define HAL_CONFIG_NAME DM_MC02
 
 #define VOFA_UART UART_10
-#define VOFA_CHANNELS 19 // ESKF 标定 VOFA（CH1~CH19；app 本身不再发 VOFA）
+#define VOFA_CHANNELS 19 // VOFA 共用 CH1~19：模块写通道，app 末尾统一 VofaSend（轴控/ESKF 二选一）
 
 /*============================================
  *              其他参数
