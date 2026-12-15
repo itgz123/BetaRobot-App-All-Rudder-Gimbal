@@ -98,6 +98,8 @@ static float gimbal_base_yaw_rate = 0.0f;   // 基座 yaw 角速度 (rad/s)
 static float gimbal_pitchdown_pos = 0.0f; // 下 pitch 关节位置（编码器处理后，rad）
 static float gimbal_pitchup_pos = 0.0f;   // 上 pitch 相对基座角 p（rad，向上为正，0 = 上 pitch 水平）
 static float gimbal_yaw_rel = 0.0f;       // 云台相对底盘的 yaw 夹角（编码器，rad）
+/* 云台基座 IMU 安全状态（cmd 联锁用）：正常 / 大角度异常；后续可扩展 */
+static uint8_t gimbal_safety_state = GIMBAL_SAFETY_STATE_NORMAL;
 
 /* ---- 末端连杆（炮管）世界系 pitch 与角速度 ----
  * 与 gimbal_base_pitch 同一约定：**正 = 低头**（绕基座 y 轴逆时针为正），0 = 世界水平 */
@@ -656,6 +658,13 @@ void AppGimbalRun(float dt, uint64_t time_stamp)
     gimbal_base_pitch = eskf_data.euler.pitch;
     gimbal_base_yaw = eskf_data.euler.yaw;
 
+    /* 注意坐标系：ESKF 预处理已用 GIMBAL_IMU_AXIS_* 把 IMU 转到云台基座系，
+     * 这里的 gimbal_base_roll/pitch 就是基座系角度（不是 sensor 原始轴），不能再乘一次安装矩阵。
+     * 基座系 pitch/roll 大角度判据：sqrt(pitch² + roll²) > 宏；IMU 无效也按异常。 */
+    const float gimbal_base_tilt = Lib_Math_Sqrt(gimbal_base_pitch * gimbal_base_pitch + gimbal_base_roll * gimbal_base_roll);
+    gimbal_safety_state =
+        ((eskf_data.valid == 0u) || (gimbal_base_tilt > IMU_TILT_ABNORMAL_RAD)) ? GIMBAL_SAFETY_STATE_LARGE_ANGLE_ABNORMAL : GIMBAL_SAFETY_STATE_NORMAL;
+
     /* 基座欧拉角速率（gyro 已在预处理里换到基座系）：
      *   θ̇ = cosφ·ωy − sinφ·ωz，ψ̇ = (sinφ·ωy + cosφ·ωz)/cosθ
      * 用 gyro − bg（当前 bias_est_disable=1，bg 恒 0；以后打开零偏估计也正确）。 */
@@ -897,7 +906,8 @@ void AppGimbalRun(float dt, uint64_t time_stamp)
      *   pitch_position / pitch_vel ：上 pitch 世界系指向（向上为正，0 = 世界水平，抬头增大）
      *   yaw_position / yaw_vel     ：**基座**世界系航向/角速度（安装矩阵换算后，与 yaw 轴控制同源）
      *   yaw_motor_position / _vel  ：yaw 编码器关节角（底盘侧用 `− chassis_gimbal_offset` 算 θ）
-     *   pitch_down_position        ：下 pitch 相对倒下端的行程 (rad，0 = 倒下) */
+     *   pitch_down_position        ：下 pitch 相对倒下端的行程 (rad，0 = 倒下)
+     *   safety_state               ：基座 IMU 安全状态（cmd 大角度联锁用） */
     gimbal_app2cmd_data.state = gimbal_state;
     gimbal_app2cmd_data.pitch_position = pitch_up_cmd;
     gimbal_app2cmd_data.pitch_vel = pitch_vel_up_cmd;
@@ -906,6 +916,7 @@ void AppGimbalRun(float dt, uint64_t time_stamp)
     gimbal_app2cmd_data.pitch_down_position = gimbal_pitchdown_pos;
     gimbal_app2cmd_data.yaw_motor_position = (float)yaw_ctrl.data.position;
     gimbal_app2cmd_data.yaw_motor_vel = yaw_ctrl.data.speed;
+    gimbal_app2cmd_data.safety_state = gimbal_safety_state;
     xQueueOverwrite(gimbal2cmd_queue_handle, &gimbal_app2cmd_data);
 
     /* ---- 10. VOFA：各模块只写通道，这里统一发帧 ---- */

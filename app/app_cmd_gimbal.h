@@ -21,6 +21,12 @@ typedef enum : uint8_t
     GIMBAL_STATE_FALLING_e = 3, // 倒下中（目标倒下、机构还没落到位）
     GIMBAL_STATE_LYING_e = 4,   // 倒下
 } gimbal_state_e;
+/* 云台 IMU 安全状态（gimbal → cmd 反馈）：目前正常 / 大角度异常，后续悬空等状态可扩展。 */
+typedef enum : uint8_t
+{
+    GIMBAL_SAFETY_STATE_NORMAL = 0,               // 正常
+    GIMBAL_SAFETY_STATE_LARGE_ANGLE_ABNORMAL = 1, // 云台基座坐标系 IMU pitch/roll 大角度异常（含 IMU 无效）
+} gimbal_safety_state_e;
 typedef enum : uint8_t
 {
     GIMBAL_MODE_STOP = 0,
@@ -45,6 +51,7 @@ typedef struct
     float pitch_down_position; // 下pitch相对倒下端的行程 (rad)，0 = 倒下
     float yaw_motor_position;  // yaw电机编码器关节角 (rad)，云台相对底盘
     float yaw_motor_vel;       // yaw电机编码器角速度 (rad/s)
+    uint8_t safety_state;      // gimbal_safety_state：云台 IMU 安全状态（0 正常 / 1 大角度异常）
 } gimbal2cmd_data_t;
 
 typedef struct

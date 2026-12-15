@@ -62,12 +62,11 @@ typedef enum : uint8_t
 /* 底盘通信对话：CAN1 / IDSEQ / EXT（帧 = [0xA5][seq][汉明编码区 E][CRC8][0x5A]）。
  * CAN 差分对上的偶发位翻转先由扩展缩短汉明码（SECDED，每块纠 1 位、检 2 位）救回，
  * CRC8 再复核纠错结果（见 comm_proto_ext.h）。
- * 收发 payload 分别为 gimbal2chassis_data_t(13B) / chassis2gimbal_data_t(12B)：
+ * 收发 payload 均为 13B：gimbal2chassis_data_t(13B) / chassis2gimbal_data_t(13B)：
  *   13B → 1 块 × 14B 编码区，整帧 18B（3 个 CAN 包）
- *   12B → 1 块 × 13B 编码区，整帧 17B（3 个 CAN 包）
  * 云台侧 tx_id = 0x100 段、rx_id = 0x110 段（底盘侧对调，见底盘 app）。
  * CAN1 是经典 CAN 总线（与电机等经典帧设备共线），故 mode 必须 CLASSIC（不可用 FD）。 */
-COMM_DEF(chassis_comm, MEDIA_CAN_IDSEQ, EXT, EXT, chassis2gimbal_data_t, 12, gimbal2chassis_data_t, 13, UNPACK_IN_ISR);
+COMM_DEF(chassis_comm, MEDIA_CAN_IDSEQ, EXT, EXT, chassis2gimbal_data_t, 13, gimbal2chassis_data_t, 13, UNPACK_IN_ISR);
 
 /* 视觉通信对话：USB_SIMPLE / VISUAL（接收 payload 48B / 发送 payload 55B，
  * 整帧 50B / 57B ≤ 64B，单包免序号透传）。
@@ -156,7 +155,7 @@ static inline float chassis_w_from_mode(float yaw_rate_cmd)
 
 /*======== 回调函数 =========*/
 /* 底盘接收出帧回调（UNPACK_IN_ISR：payload 指向接收缓冲，回调返回后即被覆盖，
- * 必须同步拷贝解析）。payload = 12B 帧体，memcpy 到 packed 结构体即得业务字段。 */
+ * 必须同步拷贝解析）。payload = 13B 帧体，memcpy 到 packed 结构体即得业务字段。 */
 static void ChassisRecvOnFrame(const uint8_t *payload)
 {
     memcpy(&chassis2gimbal_data, payload, sizeof(chassis2gimbal_data));
@@ -180,6 +179,21 @@ static void input_sbus(void)
     cmd_chassis_vy_channel = sbus_inst.sbus_data.ch[SBUS_CH_CHASSIS_VY];
 }
 
+/* 安全联锁：云台/底盘的 IMU 姿态异常时强制失能，等效 SBUS CH4 关闭。
+ * 云台/底盘各自在本地判断倾斜并返回状态码；这里只看两个状态码。 */
+static uint8_t safety_stop_required(void)
+{
+    if (chassis2gimbal_data.state != CHASSIS_STATE_NORMAL)
+    {
+        return 1u;
+    }
+    if (cmd_gimbal2cmd_data.safety_state != GIMBAL_SAFETY_STATE_NORMAL)
+    {
+        return 1u;
+    }
+    return 0u;
+}
+
 /* 2. 输入：选源 + 取通道 —— 本帧谁在控，以及它的输入怎么翻译成全局变量。
  * 本阶段控制源只有 SBUS：遥控掉线或总开关断开 → 全部失能。
  * 优先级：refer > sbus；visual 只接管云台（和 shoot），需要 sbus 或 refer 开启之后接管。
@@ -195,6 +209,8 @@ static void input_update(void)
     cmd_chassis_vx_channel = 0.0f;
     cmd_chassis_vy_channel = 0.0f;
 
+    if (safety_stop_required())
+        return; // 云台或底盘 IMU 大角度异常 → 全程失能（等效 CH4 关闭）
     if (DaemonIsOnline(sbus_inst.daemon) != 1)
         return; // 遥控掉线 → 失能
     if (sbus_inst.sbus_data.ch[SBUS_CH_ENABLE] <= CMD_SWITCH_HALF)

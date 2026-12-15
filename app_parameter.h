@@ -203,6 +203,10 @@
 #define GIMBAL_IMU_P0_BG 0.0f  // 0 = 模块默认 1e-4
 #define GIMBAL_IMU_BIAS_EST_DISABLE 1
 
+/* IMU 大角度异常：sqrt(pitch² + roll²) > 此角度 (deg)。与底盘 app_parameter.h 同值。 */
+#define IMU_TILT_ABNORMAL_DEG 45.0f
+#define IMU_TILT_ABNORMAL_RAD DEG_TO_RAD(IMU_TILT_ABNORMAL_DEG)
+
 /* 1 = ESKF 写 CH1~CH19 标定数据（传感器系 gyro/acc、温度、生效零偏、四元数），
  *     不自己发帧，由 app 末尾统一 VofaSend；0 = 不写。只用于静止/自热标定，平时保持 0。
  * ⚠ 打开时 VOFA_GIMBAL_AXIS 必须设 0（yaw 轴控基础块也写 CH1~CH12），否则通道冲突。 */
@@ -276,8 +280,7 @@
 #define SBUS_LOST_TIMEOUT_MS 1000
 
 /* 底盘 CAN 链路（CAN2 / IDSEQ / EXT）：与底盘 app 的约定，两端必须一致。
- * 云台侧 tx = 0x100 段（13B payload → 整帧 18B，3 个 CAN 包 0x100~0x102），
- *        rx = 0x110 段（12B payload → 整帧 17B，3 个 CAN 包 0x110~0x112），底盘侧对调；
+ * 云台侧 tx = 0x100 段、rx = 0x110 段；两端 payload 均 13B → 整帧 18B（3 个 CAN 包），底盘侧对调；
  * 不得与总线上其它设备（电机 ID 等）重叠。
  * daemon：对端每 2ms 发一帧，超 10ms 判离线。 */
 /* 云台↔底盘 comm 的 CAN 总线（板级枚举名，两端各一份）：
