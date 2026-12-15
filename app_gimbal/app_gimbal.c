@@ -94,7 +94,7 @@ static float gimbal_base_yaw_rate = 0.0f;   // 基座 yaw 角速度 (rad/s)
 
 /* ---- 关节量 ---- */
 static float gimbal_pitchdown_pos = 0.0f; // 下 pitch 关节位置（编码器处理后，rad）
-static float gimbal_pitchup_pos = 0.0f;   // 上 pitch 内部关节坐标 x（rad）
+static float gimbal_pitchup_pos = 0.0f;   // 上 pitch 相对基座角 p（rad，向上为正，0 = 上 pitch 水平）
 static float gimbal_yaw_rel = 0.0f;       // 云台相对底盘的 yaw 夹角（编码器，rad）
 
 /* ---- 末端连杆（炮管）世界系 pitch 与角速度 ----
@@ -131,7 +131,7 @@ static float gimbal_pitchdown_out = 0.0f;
 static float gimbal_pitchup_out = 0.0f;
 static float gimbal_yaw_out = 0.0f;
 
-/* 姿态过渡用位置设定值（内部关节坐标，rad）与状态边沿检测 */
+/* 姿态过渡用位置设定值（下 pitch：相对倒下端行程；上 pitch：相对基座角 p，rad）与状态边沿检测 */
 static float pitchdown_posture_ref = 0.0f;
 static float pitchup_posture_ref = 0.0f;
 static gimbal_state_e gimbal_state_last = GIMBAL_STATE_DISABLE_e;
@@ -169,7 +169,7 @@ static void GimbalDMMotorReenable(void *owner)
  *     失能  ：三轴输出 0（电机保持使能，仍发零力矩帧）
  *     立起中：下 pitch 朝 max（app 层速度环），上 pitch 跟随 cmd 设定值
  *     直立  ：下 pitch 保持 max（重力前馈 + 偏置 + 上 pitch 单向耦合），上 pitch 跟随 cmd
- *     倒下中：down 朝 min、上 pitch 相对角回 0；但**要先等 yaw 与底盘对正**
+ *     倒下中：down 朝 min、上 pitch 相对基座角 p 回 0；但**要先等 yaw 与底盘对正**
  *     倒下  ：下 pitch 输出 0（靠自重/限位停住），上 pitch 保持在 0
  *   yaw 在除失能外的所有状态继续控世界系航向。
  *============================================*/
@@ -616,8 +616,13 @@ void AppGimbalRun(float dt, uint64_t time_stamp)
     /* 下 pitch 已是"相对倒下端的行程"（lib_motor 已用 WRAP + offset 平移、折回）：
      * 0 = 倒下、pitchdown_position_max = 立起，见 robot_def.h / lib_motor 配置。 */
     gimbal_pitchdown_pos = (float)pitchdown_ctrl.data.position;
-    /* 上 pitch 相对下 pitch 的关节角（两轴串联，与老代码同一算法：数据源换成处理后的量） */
-    gimbal_pitchup_pos = (float)((pitchup_ctrl.data.position - (double)pitchup_position_0) - (pitchdown_ctrl.data.position - (double)pitchdown_position_min));
+    /* 上 pitch 相对基座角 p（向上为正，0 = 上 pitch 水平）：
+     *   p = (u - U2) - (d - Dmin) + (Dmax - Dmin)
+     * 上 pitch 编码器读数里带着下 pitch 的转角，减去 (d - Dmin) 后只剩上 pitch 相对基座角；
+     * 再补上下 pitch 行程，把零点放到"下 pitch 直立、上 pitch 水平"（U2）。
+     * “下 pitch 倒下、上 pitch 水平”的读数 U0 已由 U2 − 行程推出，不再单独标定。 */
+    gimbal_pitchup_pos = (float)((pitchup_ctrl.data.position - (double)pitchup_position_2) - (pitchdown_ctrl.data.position - (double)pitchdown_position_min) +
+                                 (double)(pitchdown_position_max - pitchdown_position_min));
 
     /* yaw 相对底盘前进方向的夹角 θ（编码器关节角，不是世界系航向）：
      * ① 倒下许可要用它；② 底盘跟随的目标偏角也用它。
@@ -646,11 +651,10 @@ void AppGimbalRun(float dt, uint64_t time_stamp)
     gimbal_base_yaw_rate = (cp_b > 0.1f) ? ((sr_b * gy_b + cr_b * gz_b) / cp_b) : 0.0f;
 
     /* pitchup 末端连杆的世界系 pitch（与 gimbal_base_pitch 同向：**正 = 低头**，0 = 世界水平）：
-     *   p = gimbal_pitchup_pos − PITCH_POS_ZERO_OFFSET   （末端相对基座角，向上为正）
-     *       上 pitch 编码器读数里带着下 pitch 的转角，(u−U0)−(d−Dmin) 已把它减掉
+     *   p = gimbal_pitchup_pos   （末端相对基座角，向上为正）
      *   gimbal_pitchup_world_pitch     = gimbal_base_pitch − p
      *   gimbal_pitchup_world_pitch_vel = gimbal_base_pitch_rate − ṗ，ṗ = 上电机速度 − 下电机速度 */
-    gimbal_pitchup_world_pitch = gimbal_base_pitch - (gimbal_pitchup_pos - PITCH_POS_ZERO_OFFSET);
+    gimbal_pitchup_world_pitch = gimbal_base_pitch - gimbal_pitchup_pos;
     gimbal_pitchup_world_pitch_vel = gimbal_base_pitch_rate - (float)(pitchup_ctrl.data.speed - pitchdown_ctrl.data.speed);
 
     /* 下 pitch 连杆的世界系角/角速度（下 pitch 的重力模型角与闭环位置反馈都用它）：
@@ -821,9 +825,9 @@ void AppGimbalRun(float dt, uint64_t time_stamp)
         }
         else
         {
-            // 姿态过渡/倒下保持：pitchup_posture_ref 是内部关节坐标 x = p + ZERO（向上为正），
-            // 换世界系 world = x − ZERO − base_pitch；速度同样扣基座 pitch 速率
-            gimbal_pitchup_ref.position = pitchup_posture_ref - PITCH_POS_ZERO_OFFSET - gimbal_base_pitch;
+            // 姿态过渡/倒下保持：pitchup_posture_ref 就是 p（向上为正，0 = 上 pitch 水平），
+            // 换世界系 world = p − base_pitch；速度同样扣基座 pitch 速率
+            gimbal_pitchup_ref.position = pitchup_posture_ref - gimbal_base_pitch;
             gimbal_pitchup_ref.speed = ((dt_s > 0.0f) ? (pitchup_step / dt_s) : 0.0f) - gimbal_base_pitch_rate;
             gimbal_pitchup_ref.acceleration = 0.0f;
         }
@@ -885,5 +889,4 @@ void AppGimbalRun(float dt, uint64_t time_stamp)
     gimbal_app2cmd_data.yaw_motor_position = (float)yaw_ctrl.data.position;
     gimbal_app2cmd_data.yaw_motor_vel = yaw_ctrl.data.speed;
     xQueueOverwrite(gimbal2cmd_queue_handle, &gimbal_app2cmd_data);
-
 }

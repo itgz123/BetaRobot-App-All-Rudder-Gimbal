@@ -37,10 +37,15 @@
  *              云台机械限位 (rad)
  *============================================*/
 // gimbal限位(rad)
-#define pitchup_position_3 2.740f  // 下pitch直立，上pitch最大仰角
-#define pitchup_position_2 2.218f  // 下pitch直立，上pitch水平
-#define pitchup_position_1 2.000f  // 下pitch直立，上pitch最大俯角
-#define pitchup_position_0 1.1786f // 下pitch倒下，上pitch水平
+#define pitchup_position_3 2.740f // 下pitch直立，上pitch最大仰角
+#define pitchup_position_2 2.218f // 下pitch直立，上pitch水平（上 pitch 的零点）
+#define pitchup_position_1 2.000f // 下pitch直立，上pitch最大俯角
+// #define pitchup_position_0 // 下pitch倒下，上pitch水平
+/* pitchup_position_0（下 pitch 倒下 + 上 pitch 水平）是冗余的：
+ * 上 pitch 编码器读数里带着下 pitch 的转角，所以 U0 = U2 − 下 pitch 行程；
+ * 由上面的 U2 和下 pitch 两个端点自动推出，不再单独标定。
+ * 这 4 个上 pitch 读数只有 3 个自由度，保留 U1/U2/U3 三个独立量即可。
+ * 原实测 1.1786 与推导值 U2 − 行程 = 1.2189 差 2.3°，以 3 个独立量为准。 */
 
 /*============================================
  *          下 pitch 标定（只改下面两个数）
@@ -71,15 +76,12 @@
 #define pitchdown_link_angle_mysterious_offset (-0.2882f)
 #define pitchdown_link_angle_max (pitchdown_link_angle_min + (pitchdown_position_max - pitchdown_position_min))
 
-/* 上 pitch 关节限位，**相对云台基座**：p 向上为正，0 = 上 pitch 水平（下 pitch 直立）。
+/* 上 pitch 关节限位，**相对云台基座**：p 向上为正，0 = 上 pitch 水平。
+ * p 直接由编码器算：p = (u - U2) - (d - Dmin) + (Dmax - Dmin)，见 app_gimbal.c；
+ * U0 已由 U2 − 下 pitch 行程推出，公式里不再出现。
  * 机械限位本来就是相对基座的，世界系 / cmd 的目标必须先在 gimbal 侧扣掉基座倾角再限幅。 */
 #define PITCH_POS_LIMIT_MIN (pitchup_position_1 - pitchup_position_2) // 最大俯角（负）
 #define PITCH_POS_LIMIT_MAX (pitchup_position_3 - pitchup_position_2) // 最大仰角（正）
-
-/* 内部上 pitch 坐标与基座相对角 p 的零位偏置：
- * app_gimbal 的关节坐标 x = (u - U0) - (d - Dmin) 在"下 pitch 直立、上 pitch 水平"时
- * 不是 0，而是本偏置；即 x = p + PITCH_POS_ZERO_OFFSET。 */
-#define PITCH_POS_ZERO_OFFSET ((pitchup_position_2 - pitchup_position_0) - (pitchdown_position_max - pitchdown_position_min))
 
 /*============================================
  *              云台其它机械常数
