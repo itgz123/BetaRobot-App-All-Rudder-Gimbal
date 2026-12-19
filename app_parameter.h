@@ -12,7 +12,6 @@
 #define __APP_PARAMETER_H
 
 #include "robot_def.h" /* 机械/硬件常数（chassis_gimbal_offset、FS_SBUS 通道范围） */
-#include "bsp_map.h"   /* BoardCAN_e 等板级枚举（电机 CAN 总线） */
 #include "lib_math.h"
 
 /*============================================
@@ -61,7 +60,7 @@
 /*============================================
  *              三轴轴控（axis_pid_lite）
  *============================================*/
-#define VOFA_GIMBAL_AXIS 2 // 1:pitchup,2:yaw；0 = 轴控不发 VOFA（模块写通道，app 统一 VofaSend）
+#include "app_vofa_cfg.h"
 #if VOFA_GIMBAL_AXIS == 0
 #define PITCH_VOFA_ENABLE 0
 #define PITCH_VOFA_BASE_CH 0
@@ -106,10 +105,10 @@
 // 装车后需要重调
 #define PITCHUP_TUNE_FREQ_HZ 2.0f // 正弦频率 (Hz)
 #define PITCHUP_TUNE_AMP_RAD 0.2f // 正弦幅值 (rad)
-#define PITCHUP_AXIS_GRAVITY 0.33f
+#define PITCHUP_AXIS_GRAVITY 0.52f
 #define PITCHUP_AXIS_INERTIA 0.015f
-#define PITCHUP_POS_KP 25.0f
-#define PITCHUP_VEL_KP 0.55f
+#define PITCHUP_POS_KP 30.0f
+#define PITCHUP_VEL_KP 1.0f
 #define PITCHUP_VEL_KI 2.0f
 #define PITCHUP_VEL_I_LIMIT 0.25f // 积分限幅 (Nm)
 
@@ -121,14 +120,24 @@
 #define PITCHDOWN_AXIS_STAGE AXIS_LITE_STAGE_FIXED_TORQUE
 #define PITCHDOWN_AXIS_GRAVITY 2.0f
 #define PITCHDOWN_AXIS_INERTIA 0.0f
+/* app 层下 pitch 附加力矩（现在开始调下 pitch，先用老代码的整定值）：
+ *   上升/下降速度环增益 (Nm/(rad/s))、直立时固定偏置 (Nm)、上→下 pitch 耦合系数 */
+/* 直立偏置的施加判据：**只看编码器关节角**（不用含 IMU 的世界系角），
+ * 下 pitch 进入 pitchdown_position_max 的这个窗口内就叠加 GIMBAL_PITCHDOWN_TORQUE_BIAS。 */
+#define GIMBAL_PITCHDOWN_BIAS_BAND DEG_TO_RAD(5) // 判"到顶"的编码器窗口 (rad)
+#define GIMBAL_PITCHDOWN_VEL_KV 1.5f             // 速度环增益（立起中 v_ref=+SLEW，驱动位置增大）
+#define GIMBAL_PITCHDOWN_TORQUE_BIAS 2.0f        // 直立时叠加，补偿重力前馈残差
+#define PITCH_UP2DOWN_KP 0.0f                    // 上→下 pitch 耦合（老代码 0.0）
+/* 姿态过渡角速度 (rad/s)：下 pitch 的速度环给定；上 pitch 位置设定的限速与前馈 */
+#define GIMBAL_POSTURE_SLEW_RATE 2.0f
 
 // yaw（本阶段 FIXED_TORQUE；闭环时 NORMAL 串级，环绕轴误差归一化到 ±π）
 #define YAW_AXIS_STAGE AXIS_LITE_STAGE_NORMAL
 #define YAW_TUNE_FREQ_HZ 2.0f // 正弦频率 (Hz)
 #define YAW_TUNE_AMP_RAD 0.2f // 正弦幅值 (rad)
 #define YAW_AXIS_GRAVITY 0.0f // yaw 无重力
-#define YAW_AXIS_INERTIA 0.016f
-#define YAW_POS_KP 12.0f
+#define YAW_AXIS_INERTIA 0.024f
+#define YAW_POS_KP 25.0f
 #define YAW_VEL_KP 1.0f
 #define YAW_VEL_KI 2.0f
 #define YAW_VEL_I_LIMIT 0.2f // 积分限幅 (Nm)
@@ -140,9 +149,6 @@
  * （倒下由速度环驱动、到点后只剩重力前馈，实际常停在 min 上方）。 */
 #define GIMBAL_POSTURE_STAND_EPS DEG_TO_RAD(5)
 #define GIMBAL_POSTURE_LYE_EPS DEG_TO_RAD(5)
-
-/* 姿态过渡角速度 (rad/s)：下 pitch 的速度环给定；上 pitch 位置设定的限速与前馈 */
-#define GIMBAL_POSTURE_SLEW_RATE 2.0f
 
 /* 倒下许可：直接看 yaw 编码器关节角 θ 是否在 yaw 过洞软件限位
  * [YAW_HOLE_LIMIT_MIN, YAW_HOLE_LIMIT_MAX] 内（robot_def.h），不再有独立的
@@ -156,15 +162,6 @@
  * 未限幅时用规划器速度；两者统一做一阶低通，压住同步带 ~54Hz 分量并磨平切换。
  * 10ms（截止约 16Hz）。太小压不住 54Hz，太大会让云台跟窗口边沿有滞后。 */
 #define YAW_HOLE_SPEED_LPF_TAU_S 0.01f
-
-/* app 层下 pitch 附加力矩（现在开始调下 pitch，先用老代码的整定值）：
- *   上升/下降速度环增益 (Nm/(rad/s))、直立时固定偏置 (Nm)、上→下 pitch 耦合系数 */
-/* 直立偏置的施加判据：**只看编码器关节角**（不用含 IMU 的世界系角），
- * 下 pitch 进入 pitchdown_position_max 的这个窗口内就叠加 GIMBAL_PITCHDOWN_TORQUE_BIAS。 */
-#define GIMBAL_PITCHDOWN_BIAS_BAND DEG_TO_RAD(5) // 判"到顶"的编码器窗口 (rad)
-#define GIMBAL_PITCHDOWN_VEL_KV 1.0f             // 速度环增益（立起中 v_ref=+SLEW，驱动位置增大）
-#define GIMBAL_PITCHDOWN_TORQUE_BIAS 2.0f        // 直立时叠加，补偿重力前馈残差
-#define PITCH_UP2DOWN_KP 0.0f                    // 上→下 pitch 耦合（老代码 0.0）
 
 /*============================================
  *              IMU（BMI088 + ESKF）
@@ -212,8 +209,8 @@
  * ⚠ 打开时 VOFA_GIMBAL_AXIS 必须设 0（yaw 轴控基础块也写 CH1~CH12），否则通道冲突。 */
 #define GIMBAL_IMU_VOFA_ENABLE 0
 
-#if (VOFA_GIMBAL_AXIS != 0) && GIMBAL_IMU_VOFA_ENABLE
-#error "VOFA: VOFA_GIMBAL_AXIS 与 GIMBAL_IMU_VOFA_ENABLE 不能同时开（共用 CH1~CH19）"
+#if ((VOFA_GIMBAL_AXIS != 0) + GIMBAL_IMU_VOFA_ENABLE + VOFA_SHOOT_DIAG) > 1
+#error "VOFA: axis, IMU and shoot diagnostics require exclusive access"
 #endif
 
 /*============================================
@@ -246,19 +243,68 @@
 /*============================================
  *              遥控输入（app_cmd）
  *============================================*/
-/* SBUS 通道分配（0 基；摇杆 -1~1，三档开关 -1/0/+1，四段开关 -1/-1/3/+1/3/+1，旋钮 -1~1）
- * 通道功能见 app_cmd.md。本阶段只用到 ch0~4、ch6、ch8：
- *   ch5（视觉使能）、ch7（开火）、ch9（开火模式）随视觉 / shoot 链路一起接入。 */
+/* SBUS 通道分配（0 基；摇杆 -1~1，三档开关 -1/0/+1，四段开关 -1/-1/3/+1/3/+1，旋钮 -1~1） */
 #define SBUS_CH_CHASSIS_VY 0    // 右摇杆左右 → 底盘 vy
 #define SBUS_CH_CHASSIS_VX 1    // 右摇杆前后 → 底盘 vx
 #define SBUS_CH_GIMBAL_PITCH 2  // 左摇杆上下 → 云台 pitch
 #define SBUS_CH_GIMBAL_YAW 3    // 左摇杆左右 → 云台 yaw
 #define SBUS_CH_ENABLE 4        // 总开关：上 = 使能
-#define SBUS_CH_VISION 5        // 视觉使能：上 = 允许视觉接管云台（本阶段未接线）
+#define SBUS_CH_VISION 5        // 视觉使能：上 = 允许视觉接管云台
 #define SBUS_CH_MODE 6          // 状态机（三档）：过洞 / 跟随 / 小陀螺
-#define SBUS_CH_FIRE 7          // 开火总闸（本阶段未接线）
+#define SBUS_CH_FIRE 7          // 手动开火
 #define SBUS_CH_CHASSIS_DRIVE 8 // 底盘驱动档（四段）：普通+额外功率 / 普通 / 自由 / 底盘失能
-#define SBUS_CH_FIRE_MODE 9     // 发射模式（本阶段未接线）
+#define SBUS_CH_FIRE_MODE 9     // 发射模式
+
+#define CMD_FIRE_MODE_SEG_1 (-0.75f)
+#define CMD_FIRE_MODE_SEG_2 (-0.25f)
+#define CMD_FIRE_MODE_SEG_3 (0.25f)
+#define CMD_FIRE_MODE_SEG_4 (0.75f)
+
+#define FRICTION_MOTOR_CAN CAN_3
+#define FRICTION_MOTOR_ID 5u
+#define TRIGGER_MOTOR_CAN CAN_2
+#define TRIGGER_MOTOR_ID 6u
+#define SHOOT_MOTOR_TIMEOUT_MS 100u
+#define SHOOT_CMD_TIMEOUT_MS 10u
+#define GIMBAL_CMD_TIMEOUT_MS 10u
+#define CMD_FEEDBACK_TIMEOUT_MS 10u
+#define HOLE_SLOWDOWN_TIMEOUT_MS 3000u
+#define HOLE_POSTURE_TIMEOUT_MS 5000u
+#define VISION_TIMEOUT_MS 100u
+
+#define FRICTION_SPEED_FULL 600.0f
+#define FRICTION_SPEED_HOLE_THRESHOLD 20.0f
+#define FRICTION_SLOWDOWN_RATE 400.0f
+#define FRICTION_SPEED_KP 0.2f
+#define FRICTION_SPEED_KI 1.0f
+#define FRICTION_SPEED_LPF_RC 0.005f
+#define FRICTION_I_MAX 20.0f
+#define FRICTION_I_LIMIT 10.0f
+#define FRICTION_VARINT_A 240.0f
+#define FRICTION_VARINT_B 160.0f
+
+#define TRIGGER_FIRE_RATE_HZ 6.0f
+#define TRIGGER_BURST_SHOTS 500
+#define TRIGGER_TRAJ_VMAX 100.0f
+#define TRIGGER_TRAJ_AMAX 1200.0f
+#define TRIGGER_TRAJ_JMAX 48000.0f
+#define TRIGGER_ANGLE_VMAX 150.0f
+#define TRIGGER_ANGLE_KP 25.0f
+#define TRIGGER_SPEED_KP 0.2f
+#define TRIGGER_SPEED_KI 0.3f
+#define TRIGGER_SPEED_LPF_RC 0.003f
+#define TRIGGER_I_MAX 20.0f
+#define TRIGGER_VARINT_A 100.0f
+#define TRIGGER_VARINT_B 40.0f
+#define TRIGGER_FRICTION_FF 0.24f
+#define TRIGGER_FRICTION_FF_EPS 0.5f
+#define TRIGGER_FRICTION_FF_STATIC 6.0f
+#define TRIGGER_FRICTION_FF_STATIC_BAND 0.4f
+#define TRIGGER_STUCK_CMD_BAND 5.0f
+#define TRIGGER_STUCK_SPEED_BAND 0.4f
+#define TRIGGER_STUCK_SPEED_RATIO 0.4f
+#define TRIGGER_STUCK_CUT_A 19.0f
+#define TRIGGER_STUCK_CUT_HOLD_MS 100.0f
 
 // 摇杆死区：通道值小于该值视为 0，避免中心抖动引起缓慢漂移
 #define CMD_JOYSTICK_DEADZONE (0.01f)

@@ -1,13 +1,7 @@
 #ifndef __APP_CMD_GIMBAL_H
 #define __APP_CMD_GIMBAL_H
 
-#include "bsp_freertos.h" /* QueueHandle_t */
-
-/*============================================
- *              队列句柄外部声明
- *============================================*/
-extern QueueHandle_t gimbal2cmd_queue_handle;
-extern QueueHandle_t cmd2gimbal_queue_handle;
+#include <stdint.h>
 
 /*============================================
  *              枚举
@@ -26,6 +20,7 @@ typedef enum : uint8_t
 {
     GIMBAL_SAFETY_STATE_NORMAL = 0,               // 正常
     GIMBAL_SAFETY_STATE_LARGE_ANGLE_ABNORMAL = 1, // 云台基座坐标系 IMU pitch/roll 大角度异常（含 IMU 无效）
+    GIMBAL_SAFETY_STATE_FEEDBACK_INVALID = 2,
 } gimbal_safety_state_e;
 typedef enum : uint8_t
 {
@@ -52,6 +47,7 @@ typedef struct
     float yaw_motor_position;  // yaw电机编码器关节角 (rad)，云台相对底盘
     float yaw_motor_vel;       // yaw电机编码器角速度 (rad/s)
     uint8_t safety_state;      // gimbal_safety_state：云台 IMU 安全状态（0 正常 / 1 大角度异常）
+    uint64_t timestamp_ms;
 } gimbal2cmd_data_t;
 
 typedef struct
@@ -63,6 +59,7 @@ typedef struct
     float yaw_x;      // yaw轴设定位置 (rad，世界系；过洞时已在 cmd 限幅)
     float yaw_v;      // yaw轴设定速度 (rad/s，世界系)
     float yaw_a;      // yaw轴设定加速度 (rad/s²，世界系)
+    uint64_t timestamp_ms;
 } cmd2gimbal_data_t;
 
 #endif // !__APP_CMD_GIMBAL_H

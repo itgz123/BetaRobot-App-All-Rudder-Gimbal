@@ -1,0 +1,346 @@
+#include "cmd_control.h"
+#include "cmd_vofa.h"
+#include "gimbal_posture.h"
+#include "shoot_gate.h"
+#include "app_parameter.h"
+#include <assert.h>
+#include <math.h>
+#include <stdio.h>
+
+static_assert(sizeof(gimbal2chassis_data_t) == 13 && sizeof(chassis2gimbal_data_t) == 13);
+static_assert(sizeof(vision_recv_t) == 48 && sizeof(vision_send_t) == 55);
+
+static CmdSnapshot Ready(void)
+{
+    return (CmdSnapshot){.intent = {.enabled = true, .drive = DRIVE_NORMAL, .mode = CMD_FOLLOW, .fire_mode = FIRE_MODE_SINGLE_e},
+                         .gimbal = {.state = GIMBAL_STATE_STAND_e, .yaw_position = 1, .pitch_position = 0.1f, .yaw_motor_position = chassis_gimbal_offset},
+                         .chassis_online = true,
+                         .shoot = {.trigger_ready = 1},
+                         .gimbal_online = true,
+                         .shoot_online = true};
+}
+
+static void TestInput(void)
+{
+    CmdInput input;
+    assert(CmdInputInit(&input));
+    float channels[16] = {[SBUS_CH_CHASSIS_VY] = 0.5f, [SBUS_CH_ENABLE] = 1, [SBUS_CH_MODE] = -1, [SBUS_CH_FIRE_MODE] = -0.25f};
+    CmdIntent intent = CmdInputSbus(&input, channels, 16, true);
+    assert(intent.enabled && intent.mode == CMD_HOLE && intent.fire_mode == FIRE_MODE_TRIPLE_e && intent.left == -0.5f);
+    assert(!CmdInputSbus(&input, channels, 16, false).enabled);
+    channels[SBUS_CH_MODE] = NAN;
+    assert(!CmdInputSbus(&input, channels, 16, true).enabled);
+    assert(!CmdInputSbus(&input, channels, 2, true).enabled);
+}
+
+static void TestPosture(void)
+{
+    GimbalPosture posture;
+    GimbalPostureInit(&posture);
+    const float mid = 0.5f * pitchdown_position_max;
+    const float outside = YAW_HOLE_LIMIT_MAX + 0.2f;
+    assert(GimbalPostureUpdate(&posture, GIMBAL_MODE_HOLE, mid, outside) == GIMBAL_STATE_RISING_e);
+    assert(GimbalPostureUpdate(&posture, GIMBAL_MODE_HOLE, pitchdown_position_max, outside) == GIMBAL_STATE_STAND_e);
+    assert(GimbalPostureUpdate(&posture, GIMBAL_MODE_HOLE, pitchdown_position_max, 0) == GIMBAL_STATE_FALLING_e);
+    assert(GimbalPostureUpdate(&posture, GIMBAL_MODE_HOLE, mid, outside) == GIMBAL_STATE_FALLING_e);
+    assert(GimbalPostureUpdate(&posture, GIMBAL_MODE_STAND, mid, outside) == GIMBAL_STATE_RISING_e && !posture.fall_permitted);
+    assert(GimbalPostureUpdate(&posture, GIMBAL_MODE_HOLE, pitchdown_position_min, outside) == GIMBAL_STATE_LYING_e);
+    assert(GimbalPostureUpdate(&posture, GIMBAL_MODE_STOP, mid, 0) == GIMBAL_STATE_DISABLE_e);
+    assert(GimbalPostureUpdate(&posture, GIMBAL_MODE_STAND, NAN, 0) == GIMBAL_STATE_DISABLE_e);
+    cmd2gimbal_data_t command = {.mode = GIMBAL_MODE_STAND, .timestamp_ms = 100};
+    assert(GimbalCommandValid(&command, 100) && !GimbalCommandValid(&command, 100 + GIMBAL_CMD_TIMEOUT_MS));
+    command.yaw_v = NAN;
+    assert(!GimbalCommandValid(&command, 101));
+}
+
+static void TestHole(void)
+{
+    CmdControl control;
+    assert(CmdControlInit(&control));
+    CmdSnapshot snapshot = Ready();
+    snapshot.intent.mode = CMD_HOLE;
+    snapshot.intent.vision = true;
+    CmdDecision result = CmdControlUpdate(&control, &snapshot);
+    assert(result.chassis == CHASSIS_MODE_HOLE && result.posture == GIMBAL_MODE_STAND && !result.vision_requested);
+    assert(result.shoot.friction_mode == FRICTION_SLOWDOWN && result.shoot.fire_mode == FIRE_MODE_OFF_e);
+    snapshot.shoot.friction_speed_low = 1;
+    snapshot.shoot_online = false;
+    assert(CmdControlUpdate(&control, &snapshot).posture == GIMBAL_MODE_STAND);
+    snapshot.now_ms = HOLE_SLOWDOWN_TIMEOUT_MS;
+    assert(CmdControlUpdate(&control, &snapshot).mode == CMD_STOP && control.hole.status == LIB_SEQUENCE_TIMEOUT);
+    snapshot.shoot_online = true;
+    snapshot.gimbal_online = false;
+    assert(CmdControlUpdate(&control, &snapshot).mode == CMD_STOP);
+    snapshot.gimbal_online = true;
+    assert(CmdControlUpdate(&control, &snapshot).mode == CMD_STOP);
+    snapshot.intent.mode = CMD_FOLLOW;
+    assert(CmdControlUpdate(&control, &snapshot).mode == CMD_FOLLOW);
+    snapshot.intent.mode = CMD_HOLE;
+    snapshot.shoot.friction_timestamp_ms = snapshot.now_ms;
+    assert(CmdControlUpdate(&control, &snapshot).posture == GIMBAL_MODE_STAND);
+    snapshot.now_ms += 2;
+    assert(CmdControlUpdate(&control, &snapshot).posture == GIMBAL_MODE_STAND);
+    snapshot.shoot.friction_timestamp_ms = snapshot.now_ms;
+    assert(CmdControlUpdate(&control, &snapshot).posture == GIMBAL_MODE_HOLE);
+    snapshot.gimbal.state = GIMBAL_STATE_FALLING_e;
+    CmdControlUpdate(&control, &snapshot);
+    snapshot.now_ms += HOLE_POSTURE_TIMEOUT_MS;
+    snapshot.shoot.friction_timestamp_ms = snapshot.now_ms;
+    assert(CmdControlUpdate(&control, &snapshot).mode == CMD_STOP && control.hole.status == LIB_SEQUENCE_TIMEOUT);
+    snapshot.intent.mode = CMD_GYRO;
+    result = CmdControlUpdate(&control, &snapshot);
+    assert(result.posture == GIMBAL_MODE_STAND && result.chassis == CHASSIS_MODE_NORMAL && !result.vision_requested);
+    snapshot.gimbal.state = GIMBAL_STATE_STAND_e;
+    assert(CmdControlUpdate(&control, &snapshot).chassis == CHASSIS_MODE_GYRO);
+    snapshot.intent.mode = CMD_HOLE;
+    assert(CmdControlUpdate(&control, &snapshot).posture == GIMBAL_MODE_STAND);
+    snapshot.now_ms += 2;
+    snapshot.shoot.friction_timestamp_ms = snapshot.now_ms;
+    assert(CmdControlUpdate(&control, &snapshot).posture == GIMBAL_MODE_HOLE);
+    snapshot.gimbal.state = GIMBAL_STATE_LYING_e;
+    assert(CmdControlUpdate(&control, &snapshot).posture == GIMBAL_MODE_HOLE && control.hole.status == LIB_SEQUENCE_COMPLETED);
+    snapshot.now_ms += 10000;
+    snapshot.shoot.friction_timestamp_ms = snapshot.now_ms;
+    assert(CmdControlUpdate(&control, &snapshot).mode == CMD_HOLE);
+    snapshot.shoot_online = false;
+    assert(CmdControlUpdate(&control, &snapshot).mode == CMD_STOP);
+    snapshot.shoot_online = true;
+    assert(CmdControlUpdate(&control, &snapshot).mode == CMD_STOP);
+    snapshot.intent.enabled = false;
+    assert(CmdControlUpdate(&control, &snapshot).mode == CMD_STOP && control.hole_aborted);
+    snapshot.intent.enabled = true;
+    assert(CmdControlUpdate(&control, &snapshot).mode == CMD_STOP);
+    snapshot.intent.mode = CMD_FOLLOW;
+    assert(CmdControlUpdate(&control, &snapshot).mode == CMD_FOLLOW && !control.hole_aborted);
+    snapshot.intent.mode = CMD_HOLE;
+    assert(CmdControlUpdate(&control, &snapshot).posture == GIMBAL_MODE_STOP);
+    snapshot.gimbal.state = GIMBAL_STATE_DISABLE_e;
+    assert(CmdControlUpdate(&control, &snapshot).posture == GIMBAL_MODE_STOP);
+    snapshot.now_ms += 2;
+    snapshot.shoot.friction_timestamp_ms = snapshot.now_ms;
+    assert(CmdControlUpdate(&control, &snapshot).posture == GIMBAL_MODE_HOLE);
+    snapshot.gimbal.state = GIMBAL_STATE_LYING_e;
+    snapshot.shoot.friction_speed_low = false;
+    assert(CmdControlUpdate(&control, &snapshot).mode == CMD_STOP && control.hole.status == LIB_SEQUENCE_CANCELLED);
+    snapshot.shoot.friction_speed_low = true;
+    assert(CmdControlUpdate(&control, &snapshot).mode == CMD_STOP);
+}
+
+static void TestInterlocks(void)
+{
+    CmdControl control;
+    assert(CmdControlInit(&control));
+    CmdSnapshot snapshot = Ready();
+    snapshot.intent.forward = NAN;
+    assert(CmdControlUpdate(&control, &snapshot).mode == CMD_STOP && control.safety_result.active == 1u);
+    snapshot.intent.forward = 0;
+    snapshot.chassis_online = false;
+    assert(CmdControlUpdate(&control, &snapshot).mode == CMD_STOP && control.safety_result.active == 4u);
+    snapshot.intent.drive = DRIVE_DISABLED;
+    CmdDecision decision = CmdControlUpdate(&control, &snapshot);
+    assert(decision.mode == CMD_FOLLOW && decision.chassis == CHASSIS_MODE_STOP);
+    snapshot.chassis.state = CHASSIS_STATE_LARGE_ANGLE_ABNORMAL;
+    assert(CmdControlUpdate(&control, &snapshot).mode == CMD_STOP);
+    snapshot.chassis.state = CHASSIS_STATE_NORMAL;
+    snapshot.intent.mode = CMD_HOLE;
+    snapshot.shoot.friction_speed_low = 1;
+    CmdControlUpdate(&control, &snapshot);
+    snapshot.shoot.friction_timestamp_ms = 1;
+    snapshot.now_ms = 1 + SHOOT_MOTOR_TIMEOUT_MS;
+    assert(CmdControlUpdate(&control, &snapshot).posture == GIMBAL_MODE_STAND);
+    snapshot.shoot.friction_timestamp_ms = snapshot.now_ms;
+    assert(CmdControlUpdate(&control, &snapshot).posture == GIMBAL_MODE_HOLE);
+    snapshot.gimbal_online = false;
+    assert(CmdControlUpdate(&control, &snapshot).mode == CMD_STOP);
+    snapshot.gimbal_online = true;
+    assert(CmdControlUpdate(&control, &snapshot).mode == CMD_STOP && control.hole_aborted);
+}
+
+static void TestAuthority(void)
+{
+    CmdControl control;
+    CmdReference reference;
+    CmdOutput out;
+    assert(CmdControlInit(&control) && CmdReferenceInit(&reference));
+    CmdSnapshot snapshot = Ready();
+    snapshot.intent.fire = true;
+    assert(CmdControlUpdate(&control, &snapshot).shoot.fire_mode == FIRE_MODE_OFF_e);
+    snapshot.intent.fire = false;
+    CmdControlUpdate(&control, &snapshot);
+    snapshot.intent.fire = true;
+    assert(CmdControlUpdate(&control, &snapshot).shoot.fire_mode == FIRE_MODE_SINGLE_e);
+    snapshot.intent.vision = true;
+    snapshot.vision_online = true;
+    snapshot.vision = (vision_recv_t){.cmd_ID = VISUAL_CMD_RX, .shoot_rate = 1, .yaw = 90};
+    CmdDecision decision = CmdControlUpdate(&control, &snapshot);
+    assert(decision.vision_requested && !decision.vision_active);
+    snapshot.vision.appear = vision_appear_e;
+    snapshot.vision.shoot = 1;
+    decision = CmdControlUpdate(&control, &snapshot);
+    assert(decision.vision_active && decision.shoot.fire_mode == FIRE_MODE_AUTO_e);
+    assert(CmdBuild(&reference, &snapshot, &decision, 0.002f, &out));
+    assert(fabsf(out.gimbal.yaw_x - DEG_TO_RAD(90)) < 1e-5f);
+    snapshot.vision_online = false;
+    decision = CmdControlUpdate(&control, &snapshot);
+    assert(decision.vision_released && !decision.vision_active && decision.shoot.fire_mode == FIRE_MODE_OFF_e);
+    assert(CmdBuild(&reference, &snapshot, &decision, 0.002f, &out));
+    assert(fabsf(out.gimbal.yaw_x - snapshot.gimbal.yaw_position) < 1e-5f && out.gimbal.pitch_x == snapshot.gimbal.pitch_position);
+    snapshot.vision_online = true;
+    assert(CmdControlUpdate(&control, &snapshot).shoot.fire_mode == FIRE_MODE_AUTO_e);
+    snapshot.vision.shoot = NAN;
+    assert(CmdControlUpdate(&control, &snapshot).shoot.fire_mode == FIRE_MODE_OFF_e);
+    snapshot.vision.shoot = 0;
+    assert(CmdControlUpdate(&control, &snapshot).shoot.request_released);
+    snapshot.vision.shoot = 1;
+    assert(CmdControlUpdate(&control, &snapshot).shoot.fire_mode == FIRE_MODE_AUTO_e);
+    snapshot.vision.yaw = NAN;
+    assert(!CmdControlUpdate(&control, &snapshot).vision_active);
+    snapshot.gimbal_online = false;
+    snapshot.chassis_online = false;
+    decision = CmdControlUpdate(&control, &snapshot);
+    assert(decision.mode == CMD_STOP && control.safety_result.active == 6u);
+    assert(CmdBuild(&reference, &snapshot, &decision, 0.002f, &out));
+    assert(out.gimbal.mode == GIMBAL_MODE_STOP && out.shoot.friction_mode == FRICTION_DISABLED && out.chassis.mode_boost == 0);
+}
+
+static void TestFeederHandshake(void)
+{
+    CmdControl control;
+    ShootGate gate;
+    assert(CmdControlInit(&control) && ShootGateInit(&gate));
+    CmdSnapshot snapshot = Ready();
+    snapshot.shoot.trigger_ready = 0;
+    snapshot.intent.fire = true;
+    CmdDecision result = CmdControlUpdate(&control, &snapshot);
+    assert(!ShootGateUpdate(&gate, &result.shoot) && !gate.ready);
+    snapshot.intent.fire = false;
+    result = CmdControlUpdate(&control, &snapshot);
+    assert(!ShootGateUpdate(&gate, &result.shoot) && gate.ready);
+    snapshot.shoot.trigger_ready = 1;
+    CmdControlUpdate(&control, &snapshot);
+    snapshot.intent.fire = true;
+    result = CmdControlUpdate(&control, &snapshot);
+    assert(ShootGateUpdate(&gate, &result.shoot));
+    assert(!ShootGateUpdate(&gate, &result.shoot));
+    snapshot.intent.fire = false;
+    CmdControlUpdate(&control, &snapshot);
+    snapshot.intent.fire = true;
+    result = CmdControlUpdate(&control, &snapshot);
+    assert(ShootGateUpdate(&gate, &result.shoot));
+    ShootGateReset(&gate, false);
+    assert(!ShootGateUpdate(&gate, &result.shoot) && !gate.ready);
+    assert(!ShootCommandValid(&result.shoot, SHOOT_CMD_TIMEOUT_MS));
+    snapshot.shoot.trigger_ready = 0;
+    result = CmdControlUpdate(&control, &snapshot);
+    assert(!ShootGateUpdate(&gate, &result.shoot) && !gate.ready);
+}
+
+static void TestVisionLevel(void)
+{
+    CmdControl control;
+    ShootGate gate;
+    assert(CmdControlInit(&control) && ShootGateInit(&gate));
+    CmdSnapshot snapshot = Ready();
+    snapshot.intent.vision = true;
+    snapshot.vision_online = true;
+    snapshot.vision = (vision_recv_t){.cmd_ID = VISUAL_CMD_RX, .appear = vision_appear_e, .shoot = 1, .shoot_rate = 1};
+    snapshot.intent.fire_mode = FIRE_MODE_OFF_e;
+    snapshot.shoot.trigger_ready = 0;
+    CmdDecision result = CmdControlUpdate(&control, &snapshot);
+    assert(result.vision_active && !result.shoot.request_released && result.shoot.friction_mode == FRICTION_DISABLED);
+    assert(!ShootGateUpdate(&gate, &result.shoot) && !gate.ready);
+
+    snapshot.intent.fire_mode = FIRE_MODE_SINGLE_e;
+    result = CmdControlUpdate(&control, &snapshot);
+    assert(result.shoot.friction_mode == FRICTION_SPIN && result.shoot.fire_mode == FIRE_MODE_OFF_e);
+    assert(!ShootGateUpdate(&gate, &result.shoot) && gate.ready);
+    snapshot.shoot.trigger_ready = gate.ready;
+    result = CmdControlUpdate(&control, &snapshot);
+    assert(result.vision_fire_permitted && result.shoot.fire_mode == FIRE_MODE_AUTO_e && result.shoot.fire_rate == 2);
+    assert(ShootGateUpdate(&gate, &result.shoot));
+    const uint32_t request = result.shoot.request_id;
+    snapshot.vision.shoot_rate = 3;
+    result = CmdControlUpdate(&control, &snapshot);
+    assert(result.shoot.request_id == request && result.shoot.fire_rate == 6 && ShootGateUpdate(&gate, &result.shoot));
+    snapshot.vision.shoot_rate = 0;
+    result = CmdControlUpdate(&control, &snapshot);
+    assert(!result.vision_fire_permitted && result.shoot.fire_mode == FIRE_MODE_OFF_e && !ShootGateUpdate(&gate, &result.shoot));
+    snapshot.vision.shoot_rate = 2;
+    result = CmdControlUpdate(&control, &snapshot);
+    assert(result.shoot.fire_rate == 4 && ShootGateUpdate(&gate, &result.shoot));
+
+    ShootGateReset(&gate, true);
+    assert(!ShootGateUpdate(&gate, &result.shoot) && gate.fault_blocked);
+    snapshot.shoot.trigger_ready = 0;
+    result = CmdControlUpdate(&control, &snapshot);
+    assert(!ShootGateUpdate(&gate, &result.shoot) && !gate.ready);
+    snapshot.vision.shoot = NAN;
+    result = CmdControlUpdate(&control, &snapshot);
+    assert(!ShootGateUpdate(&gate, &result.shoot) && gate.fault_blocked);
+    snapshot.vision.shoot = 0.5f;
+    result = CmdControlUpdate(&control, &snapshot);
+    assert(result.shoot.request_released && !ShootGateUpdate(&gate, &result.shoot) && gate.ready);
+    snapshot.shoot.trigger_ready = gate.ready;
+    snapshot.vision.shoot = 1;
+    result = CmdControlUpdate(&control, &snapshot);
+    assert(ShootGateUpdate(&gate, &result.shoot));
+    snapshot.intent.fire = true;
+    snapshot.vision.appear = vision_not_appear_e;
+    result = CmdControlUpdate(&control, &snapshot);
+    assert(!result.vision_active && result.shoot.fire_mode == FIRE_MODE_OFF_e && !ShootGateUpdate(&gate, &result.shoot));
+}
+
+#if VOFA_SHOOT_DIAG
+static void TestVofa(void)
+{
+    CmdControl control;
+    CmdReference reference;
+    CmdOutput output;
+    assert(CmdControlInit(&control) && CmdReferenceInit(&reference));
+    CmdSnapshot snapshot = Ready();
+    snapshot.now_ms = 104;
+    snapshot.intent.vision = true;
+    snapshot.vision_online = true;
+    snapshot.vision = (vision_recv_t){.cmd_ID = VISUAL_CMD_RX, .appear = vision_appear_e, .shoot_rate = 2, .shoot_rate_u8 = 7, .yaw = 15};
+    snapshot.shoot.execution_flags = 31;
+    snapshot.shoot.trigger_speed = -12.5f;
+    snapshot.shoot.trigger_current = 1.5f;
+    snapshot.shoot.friction_speed = 430;
+    const CmdVofaRx rx = {.received_us = 100900, .interval_us = 5000, .frames = 9, .crc_errors = 1, .length_errors = 2, .sbus_online = true};
+    const float sbus[16] = {[SBUS_CH_ENABLE] = 1, [SBUS_CH_VISION] = 1, [SBUS_CH_FIRE_MODE] = -0.5f};
+    float channels[VOFA_CHANNELS + 1] = {123};
+    CmdControlUpdate(&control, &snapshot);
+    snapshot.vision.shoot = 1;
+    CmdDecision decision = CmdControlUpdate(&control, &snapshot);
+    assert(CmdBuild(&reference, &snapshot, &decision, 0.002f, &output));
+    CmdVofaPack(channels, sbus, &rx, &snapshot, &control, &decision, &output);
+    assert(channels[0] == 123 && channels[1] == 1 && channels[2] == 1 && channels[6] == -0.5f);
+    assert(channels[9] == 1 && channels[10] == 7 && channels[11] == 1 && channels[12] == 2 && channels[13] == 15);
+    assert(channels[22] == 4 && channels[23] == 5 && channels[24] == 9 && channels[25] == 1 && channels[26] == 2);
+    assert((uint32_t)channels[27] == 0x16ffu && (uint32_t)channels[28] == 0x4848u);
+    assert(channels[29] == (float)FRICTION_SPIN && channels[30] == (float)FIRE_MODE_AUTO_e && channels[31] == 4 && channels[32] == 1);
+    assert(channels[34] == 31 && channels[37] == -12.5f && channels[39] == 1.5f && channels[40] == 430);
+    snapshot.vision.shoot = INFINITY;
+    snapshot.vision.yaw = NAN;
+    decision = CmdControlUpdate(&control, &snapshot);
+    assert(CmdBuild(&reference, &snapshot, &decision, 0.002f, &output));
+    CmdVofaPack(channels, sbus, &(CmdVofaRx){0}, &snapshot, &control, &decision, &output);
+    assert(channels[11] == -999999 && channels[13] == -999999 && channels[22] == -1 && channels[30] == (float)FIRE_MODE_OFF_e);
+    assert(isinf(snapshot.vision.shoot) && isnan(snapshot.vision.yaw));
+}
+#endif
+
+int main(void)
+{
+    TestInput();
+    TestPosture();
+    TestHole();
+    TestInterlocks();
+    TestAuthority();
+    TestFeederHandshake();
+    TestVisionLevel();
+#if VOFA_SHOOT_DIAG
+    TestVofa();
+#endif
+    puts("gimbal control replay: PASS");
+}

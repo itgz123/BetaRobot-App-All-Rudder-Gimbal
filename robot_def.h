@@ -33,6 +33,10 @@
 #define FS_SBUS_CH_MAX 1807
 #define FS_SBUS_CH_CENTER 1024
 
+#define TRIGGER_PADDLE_HOLES 12
+#define TRIGGER_GEAR_RATIO ((268.0f / 17.0f) / (38.0f / 62.0f))
+#define TRIGGER_STEP_RAD (M_2PI * TRIGGER_GEAR_RATIO / TRIGGER_PADDLE_HOLES)
+
 /*============================================
  *              云台机械限位 (rad)
  *============================================*/

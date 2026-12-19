@@ -1,7 +1,7 @@
 #ifndef __APP_CMD_CHASSIS_H
 #define __APP_CMD_CHASSIS_H
 
-#include "app.h"
+#include <stdint.h>
 
 /*============================================
  *            底盘-云台 CAN 通信数据结构

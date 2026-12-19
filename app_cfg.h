@@ -9,7 +9,7 @@
 #define __APP_CFG_H
 
 /* 锁定 BetaRobot 主仓库版本；未定义或版本不匹配时 BetaRobot_version.h 会 #error */
-#define APP_LOCKED_BETAROBOT_VERSION 20261214225235
+#define APP_LOCKED_BETAROBOT_VERSION 20261219211851
 #include "BetaRobot_version.h"
 
 #include "bsp_map.h"
@@ -37,6 +37,14 @@
 
 /* ---- 控制与算法库 ---- */
 #define LIB_FSM_TABLE_USED     // 表驱动状态机
+#define LIB_ARBITER_USED
+#define LIB_INTERLOCK_USED
+#define LIB_SIGNAL_USED
+#define LIB_INPUT_USED
+#define LIB_REARM_USED
+#define LIB_SEQUENCE_USED
+#define LIB_CONSTRAINT_USED
+#define LIB_FAULT_USED
 #define LIB_MUSIC_USED         // 音频脉冲数组（报警音效，drv_buzzer_simple 依赖）
 #define LIB_CRC_USED           // 软件 CRC 计算（comm 协议 PROTO_EXT / PROTO_VISUAL 依赖）
 #define LIB_CRC_TABLES_USED    // CRC 常用算法 Flash 表（协议 CRC8 查表加速）
@@ -46,6 +54,7 @@
 #define LIB_IMU_PREPROC_USED   // IMU 预处理（标定→安装矩阵/杆臂→质量指标）
 #define LIB_MOTOR_USED         // 三级级联 PID + 反馈后处理（云台三轴控制核）
 #define LIB_AXIS_PID_LITE_USED // 单轴位置+速度串级 PID 关节控制（云台三轴轴控）
+#define LIB_TRAJ_USED
 
 /* ---- 驱动 ---- */
 #define DRV_BUZZER_USED                // 蜂鸣器驱动（报警与音乐仲裁）
@@ -53,6 +62,7 @@
 #define DRV_DMMOTOR_USED               // DM 电机（纯协议驱动，云台三轴）
 #define DRV_BMI088_USED                // BMI088 IMU 驱动
 #define DRVLIB_BMI088_KALMAN_ESKF_USED // BMI088 通信 + 预处理 + 四元数 ESKF（控制用）
+#define DRV_DJIMOTOR_BROADCAST_USED
 
 /* ---- 通信与系统服务 ---- */
 #define DAEMON_USED   // Daemon 看门狗
@@ -73,7 +83,7 @@
 #define HAL_CONFIG_NAME DM_MC02
 
 #define VOFA_UART UART_10
-#define VOFA_CHANNELS 19 // VOFA 共用 CH1~19：模块写通道，app 末尾统一 VofaSend（轴控/ESKF 二选一）
+#include "app_vofa_cfg.h"
 
 /*============================================
  *              其他参数

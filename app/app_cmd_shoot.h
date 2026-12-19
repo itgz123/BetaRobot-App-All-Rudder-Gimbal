@@ -2,19 +2,12 @@
 #define __APP_CMD_SHOOT_H
 
 #include <stdint.h>
-
-#include "bsp_freertos.h" /* QueueHandle_t */
-
-/*============================================
- *              队列句柄外部声明
- *============================================*/
-extern QueueHandle_t cmd2shoot_queue_handle;
-extern QueueHandle_t shoot2cmd_queue_handle;
+#include "app_vofa_cfg.h"
 
 /*============================================
  *              枚举
  *============================================*/
-/* 发射模式（遥控档位 → cmd → shoot）：关 / 单发 / 三连发 / 全自动 */
+/* 发射模式（遥控档位 → cmd → shoot）：关 / 单发 / 三连发 / 全自动 / 退弹 */
 typedef enum : uint8_t
 {
     FIRE_MODE_OFF_e = 0,        // 关
@@ -24,13 +17,24 @@ typedef enum : uint8_t
     FIRE_MODE_EJECT_BULLET = 4, // 退弹
 } fire_mode_e;
 
+typedef enum : uint8_t
+{
+    FRICTION_DISABLED = 0,
+    FRICTION_SPIN,
+    FRICTION_SLOWDOWN,
+} friction_mode_e;
+
 /*============================================
  *              结构体
  *   cmd → shoot / shoot → cmd 均为板上队列，不上线，无需字节对齐。
  *============================================*/
 typedef struct
 {
-    uint8_t enable;        // 摩擦轮使能：1=使能（满速转）、0=失能（直接给 0 电流）
+    friction_mode_e friction_mode;
+    uint8_t visual_control;
+    uint8_t request_released;
+    uint32_t request_id;
+    uint64_t timestamp_ms;
     fire_mode_e fire_mode; // 发射模式
     float fire_rate;       // 射频 (发/s)
 
@@ -44,6 +48,20 @@ typedef struct
 {
     float remaining_heat;   // 剩余枪口热量
     uint32_t bullets_fired; // 累计发弹数 (发)
+    uint8_t friction_speed_low;
+    uint8_t trigger_ready;
+    uint64_t friction_timestamp_ms;
+    uint64_t timestamp_ms;
+#if VOFA_SHOOT_DIAG
+    uint32_t consumed_id;
+    uint32_t execution_flags;
+    uint32_t jam_count;
+    float trigger_velocity;
+    float trigger_speed;
+    float trigger_ref;
+    float trigger_current;
+    float friction_speed;
+#endif
 } shoot2cmd_data_t;
 
 #endif // !__APP_CMD_SHOOT_H
