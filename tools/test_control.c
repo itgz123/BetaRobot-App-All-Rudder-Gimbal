@@ -221,13 +221,18 @@ static void TestManualTrajectory(void)
     assert(CmdBuild(&reference, &snapshot, &decision, dt, &out));
     assert(fabsf(out.gimbal.yaw_a - yaw_jerk * dt) < 1e-5f && fabsf(out.gimbal.pitch_a - pitch_jerk * dt) < 1e-5f);
     assert(fabsf(out.gimbal.yaw_v - 0.5f * yaw_jerk * dt * dt) < 1e-6f);
+    bool wrapped = false;
     for (int step = 0; step < 500; ++step)
     {
+        const cmd2gimbal_data_t previous = out.gimbal;
         assert(CmdBuild(&reference, &snapshot, &decision, dt, &out));
+        wrapped |= previous.yaw_x - out.gimbal.yaw_x > M_PI;
+        assert(fabsf(out.gimbal.yaw_v - previous.yaw_v) <= yaw_acceleration * dt + 1e-5f);
+        assert(fabsf(out.gimbal.pitch_v - previous.pitch_v) <= pitch_acceleration * dt + 1e-5f);
         assert(out.gimbal.pitch_x <= PITCH_POS_LIMIT_MAX && out.gimbal.pitch_x >= PITCH_POS_LIMIT_MIN);
         assert(out.gimbal.yaw_x >= -M_PI && out.gimbal.yaw_x < M_PI);
     }
-    assert(out.gimbal.yaw_x < 0.0f && out.gimbal.yaw_v == yaw_speed && out.gimbal.yaw_a == 0.0f);
+    assert(wrapped && out.gimbal.yaw_v == yaw_speed && out.gimbal.yaw_a == 0.0f);
     assert(fabsf(out.gimbal.pitch_x - PITCH_POS_LIMIT_MAX) < 1e-5f && out.gimbal.pitch_v == 0.0f);
     snapshot.intent.yaw = 0.0f;
     snapshot.intent.pitch = -1.0f;
@@ -258,6 +263,58 @@ static void TestManualTrajectory(void)
     }
     assert(out.gimbal.pitch_x == 0.0f && out.gimbal.pitch_a == 0.0f);
     assert(!CmdBuild(&reference, &snapshot, &decision, NAN, &out) && !reference.enabled && out.gimbal.mode == GIMBAL_MODE_STOP);
+}
+
+static void TestReferenceTransitions(void)
+{
+    CmdReference reference;
+    CmdOutput out;
+    CmdSnapshot snapshot = Ready();
+    CmdDecision decision = {.mode = CMD_FOLLOW, .posture = GIMBAL_MODE_STAND, .chassis = CHASSIS_MODE_NORMAL};
+    const float dt = 0.002f;
+    snapshot.gimbal.pitch_position = 0.0f;
+    assert(CmdReferenceInit(&reference));
+    assert(CmdBuild(&reference, &snapshot, &decision, dt, &out));
+    snapshot.gimbal.yaw_vel = -4.0f;
+    snapshot.gimbal.pitch_vel = 4.0f;
+    snapshot.vision = (vision_recv_t){.yaw = 45.0f, .v_yaw = yaw_speed, .v_pitch_base_relative = -pitch_speed, .a_yaw = 4.0f, .a_pitch_base_relative = -3.0f};
+    decision.vision_active = true;
+    assert(CmdBuild(&reference, &snapshot, &decision, dt, &out));
+    assert(fabsf(out.gimbal.yaw_x - DEG_TO_RAD(45.0f)) < 1e-5f);
+    assert(out.gimbal.yaw_v == yaw_acceleration * dt && out.gimbal.pitch_v == -pitch_acceleration * dt);
+    assert(out.gimbal.yaw_a == 4.0f && out.gimbal.pitch_a == -3.0f);
+    assert(out.chassis.w == chassis_follow_ff * out.gimbal.yaw_v);
+    snapshot.vision.v_yaw = -yaw_speed;
+    snapshot.vision.v_pitch_base_relative = pitch_speed;
+    assert(CmdBuild(&reference, &snapshot, &decision, 0.0f, &out));
+    assert(out.gimbal.yaw_v == yaw_acceleration * dt && out.gimbal.pitch_v == -pitch_acceleration * dt);
+    assert(CmdBuild(&reference, &snapshot, &decision, 1.0f, &out));
+    assert(fabsf(out.gimbal.yaw_v - yaw_acceleration * (dt - GIMBAL_CTRL_DT_MAX_S)) < 1e-5f);
+    const cmd2gimbal_data_t last = out.gimbal;
+    decision.vision_active = false;
+    decision.vision_released = true;
+    assert(CmdBuild(&reference, &snapshot, &decision, dt, &out));
+    assert(out.gimbal.yaw_v == last.yaw_v && out.gimbal.pitch_v == last.pitch_v);
+    assert(out.gimbal.yaw_a == 0.0f && out.gimbal.pitch_a == 0.0f);
+
+    decision.vision_released = false;
+    snapshot.intent.yaw = 1.0f;
+    snapshot.gimbal.state = GIMBAL_STATE_LYING_e;
+    snapshot.gimbal.yaw_motor_position = chassis_gimbal_offset + 0.2f;
+    for (int step = 0; step < 30; ++step)
+    {
+        const float previous = out.gimbal.yaw_v;
+        snapshot.gimbal.yaw_position -= 0.002f;
+        snapshot.gimbal.yaw_motor_vel = step % 2 == 0 ? 10.0f : -10.0f;
+        assert(CmdBuild(&reference, &snapshot, &decision, dt, &out));
+        assert(fabsf(out.gimbal.yaw_x - (snapshot.gimbal.yaw_position - 0.2f + YAW_HOLE_LIMIT_MAX)) < 1e-5f);
+        assert(fabsf(out.gimbal.yaw_v - previous) <= yaw_acceleration * dt + 1e-5f);
+        assert(out.gimbal.yaw_a == 0.0f && out.chassis.w == chassis_follow_ff * reference.yaw.velocity);
+    }
+    const float edge_rate = out.gimbal.yaw_v;
+    snapshot.gimbal.state = GIMBAL_STATE_STAND_e;
+    assert(CmdBuild(&reference, &snapshot, &decision, dt, &out));
+    assert(fabsf(out.gimbal.yaw_v - edge_rate) <= yaw_acceleration * dt + 1e-5f);
 }
 
 static void TestFeederHandshake(void)
@@ -395,6 +452,7 @@ int main(void)
     TestInterlocks();
     TestAuthority();
     TestManualTrajectory();
+    TestReferenceTransitions();
     TestFeederHandshake();
     TestVisionLevel();
 #if VOFA_SHOOT_DIAG

@@ -97,8 +97,7 @@ typedef struct
     LibTraj_Traj_s level_traj;
     bool leveling;
     bool hole;
-    float edge_rate;
-    bool edge_valid;
+    float yaw_rate;
     bool enabled;
 } CmdReference;
 

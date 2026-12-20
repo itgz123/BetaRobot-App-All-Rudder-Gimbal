@@ -47,71 +47,78 @@ static bool PitchStep(CmdReference *reference, float stick, bool hole, bool star
     return isfinite(pitch->position) && isfinite(pitch->velocity) && isfinite(pitch->acceleration);
 }
 
+static float SlewVelocity(float previous, float target, const LibTrajJerkVelocityLimits_s *limits, float dt_s)
+{
+    const float step = limits->amax * dt_s;
+    return Lib_Math_Clamp(Lib_Math_Clamp(target, -limits->vmax, limits->vmax), previous - step, previous + step);
+}
+
 static bool LimitYaw(CmdReference *reference, const gimbal2cmd_data_t *feedback, float dt_s, LibTraj_Output_s *yaw)
 {
-    if (feedback->state != GIMBAL_STATE_RISING_e && feedback->state != GIMBAL_STATE_FALLING_e && feedback->state != GIMBAL_STATE_LYING_e)
+    float target = yaw->velocity;
+    if (feedback->state == GIMBAL_STATE_RISING_e || feedback->state == GIMBAL_STATE_FALLING_e || feedback->state == GIMBAL_STATE_LYING_e)
     {
-        reference->edge_valid = false;
-        return true;
+        const float joint = Lib_Math_WrapAngleNegPIToPI(feedback->yaw_motor_position - chassis_gimbal_offset);
+        const float heading = Lib_Math_WrapAngleNegPIToPI(feedback->yaw_position - joint);
+        const float error = Lib_Math_WrapAngleNegPIToPI(yaw->position - heading);
+        LibConstraintRange_s window;
+        float limited;
+        if (!LibConstraintBegin(&window, YAW_HOLE_LIMIT_MIN, YAW_HOLE_LIMIT_MAX) || !LibConstraintClamp(&window, error, &limited))
+            return false;
+        if (limited != error)
+        {
+            yaw->position = Lib_Math_WrapAngleNegPIToPI(heading + limited);
+            reference->yaw.position = yaw->position;
+            const float edge = feedback->yaw_vel - feedback->yaw_motor_vel;
+            if (!isfinite(edge))
+                return false;
+            target = reference->yaw_rate + dt_s / (YAW_HOLE_SPEED_LPF_TAU_S + dt_s) * (edge - reference->yaw_rate);
+            yaw->acceleration = 0.0f;
+        }
     }
-    const float joint = Lib_Math_WrapAngleNegPIToPI(feedback->yaw_motor_position - chassis_gimbal_offset);
-    const float heading = Lib_Math_WrapAngleNegPIToPI(feedback->yaw_position - joint);
-    const float error = Lib_Math_WrapAngleNegPIToPI(yaw->position - heading);
-    LibConstraintRange_s window;
-    float limited;
-    if (!LibConstraintBegin(&window, YAW_HOLE_LIMIT_MIN, YAW_HOLE_LIMIT_MAX) || !LibConstraintClamp(&window, error, &limited))
-        return false;
-    float speed = yaw->velocity;
-    if (limited != error)
-    {
-        yaw->position = Lib_Math_WrapAngleNegPIToPI(heading + limited);
-        reference->yaw.position = yaw->position;
-        speed = feedback->yaw_vel - feedback->yaw_motor_vel;
-    }
-    const float previous = reference->edge_rate;
-    if (!reference->edge_valid)
-        reference->edge_rate = speed;
-    else if (dt_s > 0.0f)
-        reference->edge_rate += dt_s / (YAW_HOLE_SPEED_LPF_TAU_S + dt_s) * (speed - previous);
-    yaw->velocity = reference->edge_rate;
-    const float acceleration = reference->edge_valid && dt_s > 0.0f ? (reference->edge_rate - previous) / dt_s : 0.0f;
-    yaw->acceleration = Lib_Math_Clamp(acceleration, -yaw_acceleration, yaw_acceleration);
-    reference->edge_valid = true;
+    reference->yaw_rate = SlewVelocity(reference->yaw_rate, target, &yaw_limits, dt_s);
+    yaw->velocity = reference->yaw_rate;
     return isfinite(yaw->velocity) && isfinite(yaw->acceleration);
 }
 
 static bool Aim(CmdReference *reference, const CmdSnapshot *snapshot, const CmdDecision *decision, float dt_s, cmd2gimbal_data_t *out, float *follow_rate)
 {
     const gimbal2cmd_data_t *feedback = &snapshot->gimbal;
+    if (!isfinite(dt_s) || dt_s < 0.0f)
+        return false;
+    dt_s = fminf(dt_s, GIMBAL_CTRL_DT_MAX_S);
+    const bool reset = !reference->enabled || decision->vision_released;
+    if (reset)
+    {
+        if (!reference->enabled)
+        {
+            reference->yaw_rate = Lib_Math_Clamp(feedback->yaw_vel, -yaw_speed, yaw_speed);
+            reference->pitch.velocity = Lib_Math_Clamp(feedback->pitch_vel, -pitch_speed, pitch_speed);
+        }
+        reference->leveling = false;
+        reference->yaw = (LibTraj_Output_s){.position = feedback->yaw_position, .velocity = reference->yaw_rate};
+        reference->pitch = (LibTraj_Output_s){.position = Lib_Math_Clamp(feedback->pitch_position, PITCH_POS_LIMIT_MIN, PITCH_POS_LIMIT_MAX),
+                                              .velocity = reference->pitch.velocity};
+        dt_s = 0.0f;
+    }
     if (decision->vision_active)
     {
         const vision_recv_t *frame = &snapshot->vision;
-        reference->edge_valid = false;
         out->pitch_x = Lib_Math_Clamp(-DEG_TO_RAD(frame->pitch_base_relative), PITCH_POS_LIMIT_MIN, PITCH_POS_LIMIT_MAX);
-        out->pitch_v = Lib_Math_Clamp(frame->v_pitch_base_relative, -pitch_speed, pitch_speed);
+        out->pitch_v = SlewVelocity(reference->pitch.velocity, frame->v_pitch_base_relative, &pitch_limits, dt_s);
         out->pitch_a = Lib_Math_Clamp(frame->a_pitch_base_relative, -pitch_acceleration, pitch_acceleration);
         out->yaw_x = Lib_Math_WrapAngleNegPIToPI(DEG_TO_RAD(frame->yaw));
-        out->yaw_v = Lib_Math_Clamp(frame->v_yaw, -yaw_speed, yaw_speed);
+        out->yaw_v = SlewVelocity(reference->yaw_rate, frame->v_yaw, &yaw_limits, dt_s);
         out->yaw_a = Lib_Math_Clamp(frame->a_yaw, -yaw_acceleration, yaw_acceleration);
+        reference->pitch.velocity = out->pitch_v;
+        reference->yaw_rate = out->yaw_v;
         *follow_rate = out->yaw_v;
-        return isfinite(out->yaw_x) && isfinite(out->pitch_x);
+        return isfinite(out->yaw_x) && isfinite(out->pitch_x) && isfinite(out->yaw_v) && isfinite(out->pitch_v) && isfinite(out->yaw_a) &&
+               isfinite(out->pitch_a);
     }
 
-    if (!isfinite(dt_s) || dt_s < 0.0f)
-        return false;
-    const bool reset = !reference->enabled || decision->vision_released;
     const bool hole = decision->mode == CMD_HOLE;
     const bool start_level = !reference->enabled || (hole && (!reference->hole || reset));
-    if (reset)
-    {
-        reference->edge_valid = false;
-        reference->leveling = false;
-        reference->yaw = (LibTraj_Output_s){.position = feedback->yaw_position, .velocity = Lib_Math_Clamp(feedback->yaw_vel, -yaw_speed, yaw_speed)};
-        reference->pitch = (LibTraj_Output_s){.position = Lib_Math_Clamp(feedback->pitch_position, PITCH_POS_LIMIT_MIN, PITCH_POS_LIMIT_MAX),
-                                              .velocity = Lib_Math_Clamp(feedback->pitch_vel, -pitch_speed, pitch_speed)};
-        dt_s = 0.0f;
-    }
-    dt_s = fminf(dt_s, GIMBAL_CTRL_DT_MAX_S);
     reference->hole = hole;
     if (!PitchStep(reference, snapshot->intent.pitch, hole, start_level, dt_s) ||
         LibTrajJerkVelocityStep(&reference->yaw, &yaw_limits, snapshot->intent.yaw * yaw_speed, dt_s) != LIB_TRAJ_JERK_PLAN_OK)
@@ -148,14 +155,12 @@ bool CmdBuild(CmdReference *reference, const CmdSnapshot *snapshot, const CmdDec
     if (decision->mode == CMD_STOP)
     {
         reference->enabled = false;
-        reference->edge_valid = false;
         return true;
     }
     float follow_rate;
     if (!Aim(reference, snapshot, decision, dt_s, &out->gimbal, &follow_rate))
     {
         reference->enabled = false;
-        reference->edge_valid = false;
         out->gimbal = (cmd2gimbal_data_t){.timestamp_ms = snapshot->now_ms};
         return false;
     }

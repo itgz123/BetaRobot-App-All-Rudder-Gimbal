@@ -588,6 +588,11 @@ void AppGimbalRun(float dt, uint64_t time_stamp)
     /* 状态切换时把姿态设定值锚在当前实测位置，避免 target 从旧状态残留值跳变 */
     if (gimbal_state != gimbal_state_last)
     {
+        if (gimbal_state == GIMBAL_STATE_DISABLE_e)
+        {
+            AxisPidLiteResetFeedback(&pitchup_axis);
+            AxisPidLiteResetFeedback(&yaw_axis);
+        }
         pitchdown_posture_ref = gimbal_pitchdown_pos;
         pitchup_posture_ref = gimbal_pitchup_pos;
         gimbal_state_last = gimbal_state;
@@ -734,8 +739,10 @@ void AppGimbalRun(float dt, uint64_t time_stamp)
     // ---- 8. 下发：经 lib_motor 方向修正后写 DM 电机 ----
     /* 按轴力矩硬上限（要调哪个轴就先在 app_parameter.h 放开它的上限）。 */
     pitchdown_motor_setref = Lib_Math_Clamp(pitchdown_motor_setref, -GIMBAL_PITCHDOWN_TORQUE_MAX, GIMBAL_PITCHDOWN_TORQUE_MAX);
-    pitchup_motor_setref = Lib_Math_Clamp(pitchup_motor_setref, -GIMBAL_PITCHUP_TORQUE_MAX, GIMBAL_PITCHUP_TORQUE_MAX);
-    yaw_motor_setref = Lib_Math_Clamp(yaw_motor_setref, -GIMBAL_YAW_TORQUE_MAX, GIMBAL_YAW_TORQUE_MAX);
+    const float pitchup_limit = fminf(GIMBAL_PITCHUP_TORQUE_MAX, GIMBAL_DM_T_RANGE);
+    const float yaw_limit = fminf(GIMBAL_YAW_TORQUE_MAX, GIMBAL_DM_T_RANGE);
+    pitchup_motor_setref = AxisPidLiteLimitTorque(&pitchup_axis, pitchup_motor_setref, pitchup_limit, PITCHUP_VEL_KAW);
+    yaw_motor_setref = AxisPidLiteLimitTorque(&yaw_axis, yaw_motor_setref, yaw_limit, YAW_VEL_KAW);
 
     gimbal_pitchup_out = LibMotorSetRef(&pitchup_ctrl, pitchup_motor_setref, &pitchup_fb, dt_s);
     gimbal_pitchdown_out = LibMotorSetRef(&pitchdown_ctrl, pitchdown_motor_setref, &pitchdown_fb, dt_s);

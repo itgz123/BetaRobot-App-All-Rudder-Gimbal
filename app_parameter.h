@@ -112,6 +112,7 @@
 #define PITCHUP_POS_KP 30.0f
 #define PITCHUP_VEL_KP 1.0f
 #define PITCHUP_VEL_KI 2.0f
+#define PITCHUP_VEL_KAW 2.0f
 #define PITCHUP_VEL_I_LIMIT 0.25f // 积分限幅 (Nm)
 
 // 下 pitch（老代码一直是 FIXED_TORQUE，速度环/耦合在 app 层叠加）
@@ -142,6 +143,7 @@
 #define YAW_POS_KP 25.0f
 #define YAW_VEL_KP 1.0f
 #define YAW_VEL_KI 2.0f
+#define YAW_VEL_KAW 2.0f
 #define YAW_VEL_I_LIMIT 0.2f // 积分限幅 (Nm)
 
 /*============================================
@@ -161,7 +163,7 @@
  * robot_def.h 的 YAW_HOLE_LIMIT_DIV 缩小软件限位留余量。 */
 
 /* cmd 过洞限位时，gimbal 速度前馈：限幅时用窗口边沿速度（IMU yaw rate − 编码器角速度），
- * 未限幅时用规划器速度；两者统一做一阶低通，压住同步带 ~54Hz 分量并磨平切换。
+ * 边沿速度做一阶低通并限制变化率，不对实测速度差分。未限幅时跟踪规划器速度。
  * 10ms（截止约 16Hz）。太小压不住 54Hz，太大会让云台跟窗口边沿有滞后。 */
 #define YAW_HOLE_SPEED_LPF_TAU_S 0.01f
 
