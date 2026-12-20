@@ -8,9 +8,9 @@
 #include "lib_arbiter.h"
 #include "lib_input.h"
 #include "lib_interlock.h"
-#include "lib_planner.h"
 #include "lib_rearm.h"
 #include "lib_sequence.h"
+#include "lib_traj.h"
 
 typedef enum
 {
@@ -92,8 +92,11 @@ typedef struct
 
 typedef struct
 {
-    LibPlannerInstance_s pitch;
-    LibPlannerInstance_s yaw;
+    LibTraj_Output_s pitch;
+    LibTraj_Output_s yaw;
+    LibTraj_Traj_s level_traj;
+    bool leveling;
+    bool hole;
     float edge_rate;
     bool edge_valid;
     bool enabled;

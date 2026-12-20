@@ -9,7 +9,7 @@
 #define __APP_CFG_H
 
 /* 锁定 BetaRobot 主仓库版本；未定义或版本不匹配时 BetaRobot_version.h 会 #error */
-#define APP_LOCKED_BETAROBOT_VERSION 20261219211851
+#define APP_LOCKED_BETAROBOT_VERSION 20261220184331
 #include "BetaRobot_version.h"
 
 #include "bsp_map.h"
@@ -50,6 +50,7 @@
 #define LIB_CRC_TABLES_USED    // CRC 常用算法 Flash 表（协议 CRC8 查表加速）
 #define LIB_HAMMING_USED       // 汉明码纠错（PROTO_EXT 的扩展缩短 SECDED 依赖）
 #define LIB_PID_USED           // PID 控制器（lib_motor / axis_pid_lite 依赖）
+#define LIB_LQR_USED
 #define LIB_ESKF_USED          // 通用误差状态 KF（ESKF 版 BMI088 模块依赖）
 #define LIB_IMU_PREPROC_USED   // IMU 预处理（标定→安装矩阵/杆臂→质量指标）
 #define LIB_MOTOR_USED         // 三级级联 PID + 反馈后处理（云台三轴控制核）

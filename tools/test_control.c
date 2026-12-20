@@ -203,6 +203,63 @@ static void TestAuthority(void)
     assert(out.gimbal.mode == GIMBAL_MODE_STOP && out.shoot.friction_mode == FRICTION_DISABLED && out.chassis.mode_boost == 0);
 }
 
+static void TestManualTrajectory(void)
+{
+    CmdReference reference;
+    CmdOutput out;
+    CmdSnapshot snapshot = Ready();
+    CmdDecision decision = {.mode = CMD_FOLLOW, .posture = GIMBAL_MODE_STAND, .chassis = CHASSIS_MODE_NORMAL};
+    const float dt = 0.002f;
+    snapshot.gimbal.yaw_position = 3.14f;
+    snapshot.intent.yaw = 1.0f;
+    snapshot.intent.pitch = 1.0f;
+    assert(CmdReferenceInit(&reference));
+    assert(CmdBuild(&reference, &snapshot, &decision, dt, &out));
+    assert(out.gimbal.pitch_x == snapshot.gimbal.pitch_position && out.gimbal.yaw_v == 0.0f);
+    snapshot.gimbal.yaw_vel = -2.0f;
+    snapshot.gimbal.pitch_vel = -2.0f;
+    assert(CmdBuild(&reference, &snapshot, &decision, dt, &out));
+    assert(fabsf(out.gimbal.yaw_a - yaw_jerk * dt) < 1e-5f && fabsf(out.gimbal.pitch_a - pitch_jerk * dt) < 1e-5f);
+    assert(fabsf(out.gimbal.yaw_v - 0.5f * yaw_jerk * dt * dt) < 1e-6f);
+    for (int step = 0; step < 500; ++step)
+    {
+        assert(CmdBuild(&reference, &snapshot, &decision, dt, &out));
+        assert(out.gimbal.pitch_x <= PITCH_POS_LIMIT_MAX && out.gimbal.pitch_x >= PITCH_POS_LIMIT_MIN);
+        assert(out.gimbal.yaw_x >= -M_PI && out.gimbal.yaw_x < M_PI);
+    }
+    assert(out.gimbal.yaw_x < 0.0f && out.gimbal.yaw_v == yaw_speed && out.gimbal.yaw_a == 0.0f);
+    assert(fabsf(out.gimbal.pitch_x - PITCH_POS_LIMIT_MAX) < 1e-5f && out.gimbal.pitch_v == 0.0f);
+    snapshot.intent.yaw = 0.0f;
+    snapshot.intent.pitch = -1.0f;
+    for (int step = 0; step < 500; ++step)
+        assert(CmdBuild(&reference, &snapshot, &decision, dt, &out));
+    assert(fabsf(out.gimbal.pitch_x - PITCH_POS_LIMIT_MIN) < 1e-5f && out.gimbal.pitch_v == 0.0f);
+    const float yaw_hold = out.gimbal.yaw_x;
+    assert(out.gimbal.yaw_v == 0.0f && out.gimbal.yaw_a == 0.0f);
+    decision.mode = CMD_HOLE;
+    for (int step = 0; step < 350; ++step)
+        assert(CmdBuild(&reference, &snapshot, &decision, dt, &out));
+    assert(out.gimbal.pitch_x == 0.0f && out.gimbal.pitch_v == 0.0f && out.gimbal.yaw_x == yaw_hold);
+    decision.mode = CMD_FOLLOW;
+    assert(CmdBuild(&reference, &snapshot, &decision, dt, &out) && out.gimbal.pitch_v < 0.0f);
+    decision.mode = CMD_STOP;
+    assert(CmdBuild(&reference, &snapshot, &decision, dt, &out) && !reference.enabled);
+    decision.mode = CMD_FOLLOW;
+    snapshot.intent.pitch = 0.0f;
+    snapshot.gimbal.yaw_position = 0.25f;
+    snapshot.gimbal.pitch_position = PITCH_POS_LIMIT_MAX - 0.001f;
+    snapshot.gimbal.pitch_vel = 1.0f;
+    assert(CmdBuild(&reference, &snapshot, &decision, dt, &out));
+    assert(out.gimbal.yaw_x == snapshot.gimbal.yaw_position && out.gimbal.yaw_v == snapshot.gimbal.yaw_vel);
+    for (int step = 0; step < 400; ++step)
+    {
+        assert(CmdBuild(&reference, &snapshot, &decision, dt, &out));
+        assert(out.gimbal.pitch_x <= PITCH_POS_LIMIT_MAX && out.gimbal.pitch_x >= PITCH_POS_LIMIT_MIN);
+    }
+    assert(out.gimbal.pitch_x == 0.0f && out.gimbal.pitch_a == 0.0f);
+    assert(!CmdBuild(&reference, &snapshot, &decision, NAN, &out) && !reference.enabled && out.gimbal.mode == GIMBAL_MODE_STOP);
+}
+
 static void TestFeederHandshake(void)
 {
     CmdControl control;
@@ -337,6 +394,7 @@ int main(void)
     TestHole();
     TestInterlocks();
     TestAuthority();
+    TestManualTrajectory();
     TestFeederHandshake();
     TestVisionLevel();
 #if VOFA_SHOOT_DIAG

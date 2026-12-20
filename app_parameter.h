@@ -17,12 +17,14 @@
 /*============================================
  *              云台（app_cmd 规划 / app_gimbal 执行）
  *============================================*/
-/* 规划器速度/加速度上限 (rad/s, rad/s²)：摇杆满舵对应的云台目标速度与加减速。
+/* 规划器速度、加速度、jerk 上限 (rad/s, rad/s², rad/s³)：满杆对应目标角速度。
  * TODO 数值是 half_rudder_gimbal 的整定起点，待全舵云台实车整定。 */
-#define pitch_speed 3.0f
-#define pitch_acceleration 10.0f
-#define yaw_speed 3.0f
-#define yaw_acceleration 10.0f
+#define pitch_speed 6.0f
+#define pitch_acceleration 50.0f
+#define pitch_jerk 1000.0f
+#define yaw_speed 6.0f
+#define yaw_acceleration 50.0f
+#define yaw_jerk 1000.0f
 
 /*============================================
  *              云台电机（DM4310 / 4310P）
