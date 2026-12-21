@@ -284,7 +284,9 @@ void AppGimbalInit(void)
     /* ---- 4. 上 Pitch 和 Yaw 轴控（axis_pid_lite）----
      * 重力模型角 = state.position = 世界系连杆角，所以前馈里不用再补基座姿态。 */
     AxisPidLite_Init_Config_s pitchup_axis_cfg = {
-        .stage = PITCHUP_AXIS_STAGE,
+        .ff_mask = PITCHUP_AXIS_FF_MASK,
+        .excitation = PITCHUP_AXIS_EXCITATION,
+        .loop = PITCHUP_AXIS_LOOP,
         .notch = PITCHUP_NOTCH,
         .delay_ms = GIMBAL_AXIS_DELAY_MS,
         /* 轴控 VOFA：块起始通道见 app_parameter.h 的 PITCH_VOFA_*（基块 12 + 位置环 6 + 速度环 6） */
@@ -292,7 +294,12 @@ void AppGimbalInit(void)
         .vofa_base_ch = PITCH_VOFA_BASE_CH,
         .vofa_pos_pid_base_ch = PITCH_VOFA_POS_BASE_CH,
         .vofa_vel_pid_base_ch = PITCH_VOFA_VEL_BASE_CH,
-        /* TUNE 阶段的正弦激励（位置/速度/加速度参考都由它生成） */
+        .pulse_params = PITCHUP_PULSE,
+        .friction_cv_params = PITCHUP_CV,
+        .jerk_params = PITCHUP_JERK,
+        .chirp_params = PITCHUP_CHIRP,
+        .multi_sine_params = PITCHUP_MULTISINE,
+        .sine_sweep_params = PITCHUP_SINE_SWEEP,
         .sine_params =
             {
                 .freq = PITCHUP_TUNE_FREQ_HZ,
@@ -328,14 +335,21 @@ void AppGimbalInit(void)
     BSP_ASSERT_APP_CALL(AxisPidLiteInit(&pitchup_axis, &pitchup_axis_cfg));
 
     AxisPidLite_Init_Config_s yaw_axis_cfg = {
-        .stage = YAW_AXIS_STAGE,
+        .ff_mask = YAW_AXIS_FF_MASK,
+        .excitation = YAW_AXIS_EXCITATION,
+        .loop = YAW_AXIS_LOOP,
         .notch = YAW_NOTCH,
         .delay_ms = GIMBAL_AXIS_DELAY_MS,
         .vofa_enable = YAW_VOFA_ENABLE,
         .vofa_base_ch = YAW_VOFA_BASE_CH,
         .vofa_pos_pid_base_ch = YAW_VOFA_POS_BASE_CH,
         .vofa_vel_pid_base_ch = YAW_VOFA_VEL_BASE_CH,
-        /* TUNE 阶段的正弦激励（位置/速度/加速度参考都由它生成） */
+        .pulse_params = YAW_PULSE,
+        .friction_cv_params = YAW_CV,
+        .jerk_params = YAW_JERK,
+        .chirp_params = YAW_CHIRP,
+        .multi_sine_params = YAW_MULTISINE,
+        .sine_sweep_params = YAW_SINE_SWEEP,
         .sine_params =
             {
                 .freq = YAW_TUNE_FREQ_HZ,
@@ -698,6 +712,15 @@ void AppGimbalRun(float dt, uint64_t time_stamp)
     xQueueOverwrite(gimbal2cmd_queue_handle, &gimbal_app2cmd_data);
 
     /* ---- 10. VOFA：各模块只写通道，这里统一发帧 ---- */
+#if VOFA_GIMBAL_AXIS == 1
+    VofaSetChannel(13, pitchup_axis.injection_torque);
+    VofaSetChannel(14, pitchup_motor_setref);
+    VofaSetChannel(15, pitchup_out);
+#elif VOFA_GIMBAL_AXIS == 2
+    VofaSetChannel(13, yaw_axis.injection_torque);
+    VofaSetChannel(14, yaw_motor_setref);
+    VofaSetChannel(15, yaw_out);
+#endif
 #if (VOFA_GIMBAL_AXIS != 0) || GIMBAL_IMU_VOFA_ENABLE
     VofaSend();
 #endif

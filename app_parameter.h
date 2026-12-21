@@ -91,11 +91,11 @@
 #define YAW_VOFA_POS_BASE_CH 13
 #define YAW_VOFA_VEL_BASE_CH 19
 #endif
-/* 轴控 BASE 块占 CH1~12；不要打开 POS/VEL PID 块（从 CH13 起，会超出 VOFA_CHANNELS=19）。
+/* 轴控 BASE 块占 CH1~12；CH13~15 为注入力矩、限幅后命令、驱动下发值，不与 PID 块混用。
  * ESKF 标定同样占 CH1~19，与轴控 VOFA 不能同时开（下方 #error）。 */
 
-/* 轴控阶段与启动延时只用于上 Pitch 和 Yaw。 */
-#define GIMBAL_AXIS_DELAY_MS 5000    // 轴控启动延时 (ms)：上电先静置
+/* 上 Pitch 与 Yaw 各自选前馈、激励和闭环。配置表见 lib/lib_axis_lite/README.md。 */
+#define GIMBAL_AXIS_DELAY_MS 5000    // 每次使能后内部激励等待 (ms)，期间按掩码补重力；EXTERNAL 不等
 #define GIMBAL_FREQ_MS 2             // 云台控制周期 (ms)，同时决定力矩陷波的采样频率
 #define GIMBAL_ENABLE_RESEND_MS 100u // DM 使能命令重发周期 (ms)：电机晚于 STM 上电时也能进 MIT 模式
 
@@ -106,10 +106,17 @@
  * FF_DELAY_S 为实测执行器延迟 (s)，仅提前摩擦与惯量；与启动延时无关，0 不提前。
  * NOTCH 中心频率 (Hz)、品质因数 Q、衰减深度 (dB) 按实测共振填写，深度 0 旁路。 */
 // 上 Pitch
-#define PITCHUP_AXIS_STAGE AXIS_LITE_STAGE_NORMAL
-/* TUNE 阶段正弦激励（绕延时结束时的实际位置摆动）：
- *   freq ≲ 位置环带宽的 1/3；幅值别超过机械许用范围的一半 */
-// 装车后需要重调
+#define PITCHUP_AXIS_FF_MASK AXIS_LITE_FF_ALL
+#define PITCHUP_AXIS_EXCITATION AXIS_LITE_EXC_EXTERNAL
+#define PITCHUP_AXIS_LOOP AXIS_PID_LITE_CASCADE
+/* 内部激励示例，装车后按实际行程和负载调整；CV 换向点和 JERK 两端点均为世界系角度 (rad)。 */
+#define PITCHUP_PULSE {.amplitude = 0.1f, .duration = 0.06f, .interval = 1.0f}
+#define PITCHUP_CV {.speeds = {0.05f, 0.10f, 0.15f}, .num_speeds = 3, .limit_min = -0.12f, .limit_max = 0.30f}
+#define PITCHUP_JERK {.position_min = 0.0f, .position_max = 0.15f, .vmax = 0.25f, .amax = 1.0f, .jmax = 12.0f, .hold_s = 0.5f}
+#define PITCHUP_CHIRP {.start_freq = 2.0f, .end_freq = 60.0f, .amplitude_start = 0.03f, .amplitude_end = 0.03f, .duration = 15.0f, .interval = 1.0f}
+#define PITCHUP_MULTISINE {.amplitude_start = 0.01f, .amplitude_end = 0.01f, .duration = 2.0f, .num_freqs = 6}
+#define PITCHUP_SINE_SWEEP                                                                                                                                     \
+    {.start_freq = 2.0f, .freq_step = 2.0f, .amplitude_start = 0.03f, .amplitude_end = 0.03f, .duration = 3.0f, .interval = 0.5f, .num_freqs = 10}
 #define PITCHUP_TUNE_FREQ_HZ 2.0f // 正弦频率 (Hz)
 #define PITCHUP_TUNE_AMP_RAD 0.2f // 正弦幅值 (rad)
 #define PITCHUP_AXIS_GRAVITY 0.52f
@@ -140,7 +147,17 @@
 #define GIMBAL_POSTURE_SLEW_RATE 2.0f
 
 // Yaw（环绕轴误差归一化到 ±π）
-#define YAW_AXIS_STAGE AXIS_LITE_STAGE_NORMAL
+#define YAW_AXIS_FF_MASK AXIS_LITE_FF_ALL
+#define YAW_AXIS_EXCITATION AXIS_LITE_EXC_EXTERNAL
+#define YAW_AXIS_LOOP AXIS_PID_LITE_CASCADE
+/* 内部激励示例，CV 按实测单向累计圈数换向。 */
+#define YAW_PULSE {.amplitude = 0.1f, .duration = 0.06f, .interval = 1.0f}
+#define YAW_CV {.speeds = {0.10f, 0.20f, 0.30f}, .num_speeds = 3, .wrap_mode = 1, .turns = 0.5f}
+#define YAW_JERK {.position_min = -0.25f, .position_max = 0.25f, .vmax = 0.5f, .amax = 2.0f, .jmax = 20.0f, .hold_s = 0.5f}
+#define YAW_CHIRP {.start_freq = 2.0f, .end_freq = 60.0f, .amplitude_start = 0.03f, .amplitude_end = 0.03f, .duration = 15.0f, .interval = 1.0f}
+#define YAW_MULTISINE {.amplitude_start = 0.01f, .amplitude_end = 0.01f, .duration = 2.0f, .num_freqs = 6}
+#define YAW_SINE_SWEEP                                                                                                                                         \
+    {.start_freq = 2.0f, .freq_step = 2.0f, .amplitude_start = 0.03f, .amplitude_end = 0.03f, .duration = 3.0f, .interval = 0.5f, .num_freqs = 10}
 #define YAW_TUNE_FREQ_HZ 2.0f // 正弦频率 (Hz)
 #define YAW_TUNE_AMP_RAD 0.2f // 正弦幅值 (rad)
 #define YAW_AXIS_GRAVITY 0.0f // yaw 无重力
