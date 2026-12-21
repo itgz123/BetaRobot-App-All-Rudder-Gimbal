@@ -287,6 +287,15 @@ void AppGimbalInit(void)
         .ff_mask = PITCHUP_AXIS_FF_MASK,
         .excitation = PITCHUP_AXIS_EXCITATION,
         .loop = PITCHUP_AXIS_LOOP,
+        .lqr =
+            {
+                .sample_period_s = GIMBAL_FREQ_MS * 0.001f,
+                .q_position = PITCHUP_LQR_Q_POSITION,
+                .q_speed = PITCHUP_LQR_Q_SPEED,
+                .q_integral = PITCHUP_LQI_Q_INTEGRAL,
+                .r_torque = PITCHUP_LQR_R_TORQUE,
+                .integral_limit_nm = PITCHUP_LQI_I_LIMIT,
+            },
         .notch = PITCHUP_NOTCH,
         .delay_ms = GIMBAL_AXIS_DELAY_MS,
         /* 轴控 VOFA：块起始通道见 app_parameter.h 的 PITCH_VOFA_*（基块 12 + 位置环 6 + 速度环 6） */
@@ -338,6 +347,15 @@ void AppGimbalInit(void)
         .ff_mask = YAW_AXIS_FF_MASK,
         .excitation = YAW_AXIS_EXCITATION,
         .loop = YAW_AXIS_LOOP,
+        .lqr =
+            {
+                .sample_period_s = GIMBAL_FREQ_MS * 0.001f,
+                .q_position = YAW_LQR_Q_POSITION,
+                .q_speed = YAW_LQR_Q_SPEED,
+                .q_integral = YAW_LQI_Q_INTEGRAL,
+                .r_torque = YAW_LQR_R_TORQUE,
+                .integral_limit_nm = YAW_LQI_I_LIMIT,
+            },
         .notch = YAW_NOTCH,
         .delay_ms = GIMBAL_AXIS_DELAY_MS,
         .vofa_enable = YAW_VOFA_ENABLE,

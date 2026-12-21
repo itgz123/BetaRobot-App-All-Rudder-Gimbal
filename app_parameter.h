@@ -135,6 +135,12 @@
 #define PITCHUP_VEL_KI 2.0f
 #define PITCHUP_VEL_KAW 2.0f
 #define PITCHUP_VEL_I_LIMIT 0.25f // 积分限幅 (Nm)
+/* 切换 AXIS_LOOP 到 LQR/LQI 时，只在初始化根据本轴惯量和控制周期求 K。以下为未上车验证的初始权重。 */
+#define PITCHUP_LQR_Q_POSITION 900.0f
+#define PITCHUP_LQR_Q_SPEED 0.1f
+#define PITCHUP_LQI_Q_INTEGRAL 3600.0f
+#define PITCHUP_LQR_R_TORQUE 1.0f
+#define PITCHUP_LQI_I_LIMIT 0.25f // 位置误差积分的力矩上限 (Nm)
 
 /* 下 Pitch 起落机构：重力力矩 = 幅值 × cos(连杆相对基座角 − 基座俯仰角)。 */
 #define GIMBAL_PITCHDOWN_GRAVITY 2.0f            // 重力补偿幅值 (Nm)
@@ -176,6 +182,12 @@
 #define YAW_VEL_KI 2.0f
 #define YAW_VEL_KAW 2.0f
 #define YAW_VEL_I_LIMIT 0.2f // 积分限幅 (Nm)
+/* Yaw 状态反馈权重独立于上 Pitch；角度误差仍按 ±π 环绕。 */
+#define YAW_LQR_Q_POSITION 625.0f
+#define YAW_LQR_Q_SPEED 0.1f
+#define YAW_LQI_Q_INTEGRAL 2500.0f
+#define YAW_LQR_R_TORQUE 1.0f
+#define YAW_LQI_I_LIMIT 0.2f // 位置误差积分的力矩上限 (Nm)
 
 /*============================================
  *              云台姿态过渡 / app 层附加力矩
