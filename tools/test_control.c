@@ -53,6 +53,26 @@ static void TestPosture(void)
     assert(!GimbalCommandValid(&command, 101));
 }
 
+/** @brief 验证下 Pitch 独立重力补偿、起落速度纠偏、到顶偏置、卸力和力矩限幅。 */
+static void TestPitchdownTorque(void)
+{
+    const float top = pitchdown_position_max;
+    const float bottom = pitchdown_position_min;
+    const float scale = (pitchdown_link_angle_max - pitchdown_link_angle_min) / (top - bottom);
+    const float base_pitch = 0.15f;
+    const float gravity = GIMBAL_PITCHDOWN_GRAVITY * cosf(pitchdown_link_angle_max - base_pitch);
+    const float velocity = GIMBAL_PITCHDOWN_VEL_KV * GIMBAL_POSTURE_SLEW_RATE * scale;
+    assert(fabsf(GimbalPitchdownTorque(GIMBAL_STATE_RISING_e, false, bottom, 0, pitchdown_link_angle_min) -
+                 (GIMBAL_PITCHDOWN_GRAVITY + velocity)) < 1e-5f);
+    assert(fabsf(GimbalPitchdownTorque(GIMBAL_STATE_STAND_e, false, top, 0, base_pitch) - (gravity + GIMBAL_PITCHDOWN_TORQUE_BIAS)) < 1e-5f);
+    assert(fabsf(GimbalPitchdownTorque(GIMBAL_STATE_FALLING_e, true, top, 0, base_pitch) - (gravity - velocity)) < 1e-5f);
+    assert(fabsf(GimbalPitchdownTorque(GIMBAL_STATE_FALLING_e, false, top, 0.5f, base_pitch) - (gravity - GIMBAL_PITCHDOWN_VEL_KV * 0.5f * scale)) < 1e-5f);
+    assert(GimbalPitchdownTorque(GIMBAL_STATE_RISING_e, false, bottom, -20, 0) == GIMBAL_PITCHDOWN_TORQUE_MAX);
+    assert(GimbalPitchdownTorque(GIMBAL_STATE_FALLING_e, true, top, 20, 0) == -GIMBAL_PITCHDOWN_TORQUE_MAX);
+    assert(GimbalPitchdownTorque(GIMBAL_STATE_LYING_e, true, bottom, 0, 0) == 0);
+    assert(GimbalPitchdownTorque(GIMBAL_STATE_DISABLE_e, false, top, 0, 0) == 0);
+}
+
 static void TestHole(void)
 {
     CmdControl control;
@@ -448,6 +468,7 @@ int main(void)
 {
     TestInput();
     TestPosture();
+    TestPitchdownTorque();
     TestHole();
     TestInterlocks();
     TestAuthority();

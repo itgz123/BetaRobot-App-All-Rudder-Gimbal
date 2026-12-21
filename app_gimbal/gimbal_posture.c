@@ -54,6 +54,30 @@ gimbal_state_e GimbalPostureUpdate(GimbalPosture *posture, gimbal_mode mode, flo
     return (gimbal_state_e)LibFsmTableCurrent(&posture->fsm);
 }
 
+/**
+ * @brief 下 Pitch 独立控制：按连杆世界角补重力，起落时跟踪关节速度，失能或倒下到位时卸力。
+ * @note 给定和反馈换算到世界系时都减去基座角速度，求差后只需乘连杆传动比。
+ *       到顶偏置由编码器位置决定，下降时撤掉，避免抵消向下的驱动力矩。
+ */
+float GimbalPitchdownTorque(gimbal_state_e state, bool fall_permitted, float position, float speed, float base_pitch)
+{
+    if (state != GIMBAL_STATE_RISING_e && state != GIMBAL_STATE_STAND_e && state != GIMBAL_STATE_FALLING_e)
+        return 0.0f;
+
+    const float scale = (pitchdown_link_angle_max - pitchdown_link_angle_min) / (pitchdown_position_max - pitchdown_position_min);
+    const float link_angle = pitchdown_link_angle_min + (position - pitchdown_position_min) * scale - base_pitch;
+    const float gravity = GIMBAL_PITCHDOWN_GRAVITY * Lib_Math_Cos(link_angle);
+    float velocity_torque = 0.0f;
+    if (state == GIMBAL_STATE_RISING_e || state == GIMBAL_STATE_FALLING_e)
+    {
+        const float target_speed = state == GIMBAL_STATE_RISING_e ? GIMBAL_POSTURE_SLEW_RATE : (fall_permitted ? -GIMBAL_POSTURE_SLEW_RATE : 0.0f);
+        velocity_torque = GIMBAL_PITCHDOWN_VEL_KV * (target_speed - speed) * scale;
+    }
+    const bool at_top = position >= pitchdown_position_max - GIMBAL_PITCHDOWN_BIAS_BAND;
+    const float bias = state != GIMBAL_STATE_FALLING_e && at_top ? GIMBAL_PITCHDOWN_TORQUE_BIAS : 0.0f;
+    return Lib_Math_Clamp(gravity + velocity_torque + bias, -GIMBAL_PITCHDOWN_TORQUE_MAX, GIMBAL_PITCHDOWN_TORQUE_MAX);
+}
+
 bool GimbalCommandValid(const cmd2gimbal_data_t *command, uint64_t now_ms)
 {
     return (command->mode == GIMBAL_MODE_STAND || command->mode == GIMBAL_MODE_HOLE) && now_ms >= command->timestamp_ms &&

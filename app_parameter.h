@@ -60,7 +60,7 @@
 #define GIMBAL_CTRL_SPEED_MA_ENABLE 1 // 1 = 速度串联 2 点滑动平均
 
 /*============================================
- *              三轴轴控（axis_pid_lite）
+ *              上 Pitch、Yaw 轴控与下 Pitch 起落机构
  *============================================*/
 #include "app_vofa_cfg.h"
 #if VOFA_GIMBAL_AXIS == 0
@@ -94,9 +94,7 @@
 /* 轴控 BASE 块占 CH1~12；不要打开 POS/VEL PID 块（从 CH13 起，会超出 VOFA_CHANNELS=19）。
  * ESKF 标定同样占 CH1~19，与轴控 VOFA 不能同时开（下方 #error）。 */
 
-/* 三轴阶段：pitchdown 用 FIXED_TORQUE + app 层速度环（老代码同款），
- *   pitchup 现在是 TUNE（正弦激励整定位置/速度环 PID，正弦参数见 PITCHUP_TUNE_*），
- *   yaw 仍 FIXED_TORQUE（零力矩）。整定完 pitchup 后改 AXIS_LITE_STAGE_NORMAL。 */
+/* 轴控阶段与启动延时只用于上 Pitch 和 Yaw。 */
 #define GIMBAL_AXIS_DELAY_MS 5000    // 轴控启动延时 (ms)：上电先静置
 #define GIMBAL_ENABLE_RESEND_MS 100u // DM 使能命令重发周期 (ms)：电机晚于 STM 上电时也能进 MIT 模式
 
@@ -115,22 +113,13 @@
 #define PITCHUP_VEL_KAW 2.0f
 #define PITCHUP_VEL_I_LIMIT 0.25f // 积分限幅 (Nm)
 
-// 下 pitch（老代码一直是 FIXED_TORQUE，速度环/耦合在 app 层叠加）
-/* 下 pitch 重力前馈幅值 (Nm)：
- *   前馈 = 本值 × cos(连杆世界系角)，世界系角 = 关节位置线性映射到 34.053°~73.731°
- *   （robot_def.h 的 pitchdown_link_angle_min/max）再减基座 pitch（IMU 的 base_pitch）。
- * 轴控里的 gravity 置 0 —— 模型改在 app 层算，因为要用基座姿态。 */
-#define PITCHDOWN_AXIS_STAGE AXIS_LITE_STAGE_FIXED_TORQUE
-#define PITCHDOWN_AXIS_GRAVITY 2.0f
-#define PITCHDOWN_AXIS_INERTIA 0.0f
-/* app 层下 pitch 附加力矩（现在开始调下 pitch，先用老代码的整定值）：
- *   上升/下降速度环增益 (Nm/(rad/s))、直立时固定偏置 (Nm)、上→下 pitch 耦合系数 */
+/* 下 Pitch 起落机构：重力力矩 = 幅值 × cos(连杆相对基座角 − 基座俯仰角)。 */
+#define GIMBAL_PITCHDOWN_GRAVITY 2.0f            // 重力补偿幅值 (Nm)
 /* 直立偏置的施加判据：**只看编码器关节角**（不用含 IMU 的世界系角），
  * 下 pitch 进入 pitchdown_position_max 的这个窗口内就叠加 GIMBAL_PITCHDOWN_TORQUE_BIAS。 */
 #define GIMBAL_PITCHDOWN_BIAS_BAND DEG_TO_RAD(5) // 判"到顶"的编码器窗口 (rad)
 #define GIMBAL_PITCHDOWN_VEL_KV 1.5f             // 速度环增益（立起中 v_ref=+SLEW，驱动位置增大）
 #define GIMBAL_PITCHDOWN_TORQUE_BIAS 2.0f        // 直立时叠加，补偿重力前馈残差
-#define PITCH_UP2DOWN_KP 0.0f                    // 上→下 pitch 耦合（老代码 0.0）
 /* 姿态过渡角速度 (rad/s)：下 pitch 的速度环给定；上 pitch 位置设定的限速与前馈 */
 #define GIMBAL_POSTURE_SLEW_RATE 2.0f
 
