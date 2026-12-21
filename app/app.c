@@ -2,6 +2,7 @@
 #include "app_cmd_gimbal.h" // gimbal2cmd / cmd2gimbal 队列句柄与数据结构
 #include "app_cmd_shoot.h"  // cmd2shoot / shoot2cmd 队列句柄与数据结构
 #include "app_cfg.h"
+#include "app_parameter.h"
 //
 #include "bsp_log.h"
 #include "bsp_app.h"
@@ -80,7 +81,6 @@ QueueHandle_t cmd2gimbal_queue_handle = NULL;
 #define DAEMON_STACK_SIZE 512
 // 任务频率设置
 #define CMD_FREQ_MS 2    // 遥控，视觉，底盘-云台
-#define GIMBAL_FREQ_MS 2 // 云台
 #define SHOOT_FREQ_MS 2  // 发射
 /* 任务实例定义 */
 TASK_INSTANCE_DEF(cmd_task, CMD_STACK_SIZE);

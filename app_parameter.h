@@ -96,9 +96,16 @@
 
 /* 轴控阶段与启动延时只用于上 Pitch 和 Yaw。 */
 #define GIMBAL_AXIS_DELAY_MS 5000    // 轴控启动延时 (ms)：上电先静置
+#define GIMBAL_FREQ_MS 2             // 云台控制周期 (ms)，同时决定力矩陷波的采样频率
 #define GIMBAL_ENABLE_RESEND_MS 100u // DM 使能命令重发周期 (ms)：电机晚于 STM 上电时也能进 MIT 模式
 
-// 上 pitch（TUNE 整定中；正定完改 NORMAL：位置环输出速度设定，速度环输出力矩）
+/* 上 Pitch、Yaw 参数各自独立：
+ * 重力 (Nm) = AXIS_GRAVITY × cos(实测角 − GRAVITY_OFFSET [rad]) + GRAVITY_BIAS。
+ * 摩擦 (Nm) = 库仑幅值 × tanh(参考速度 / FRICTION_WIDTH) + 黏性系数 × 参考速度，正反向幅值均填正数。
+ * FRICTION_WIDTH 为 tanh 速度尺度 (rad/s)，填 0 时取符号函数极限；黏性系数单位 Nm·s/rad。
+ * FF_DELAY_S 为实测执行器延迟 (s)，仅提前摩擦与惯量；与启动延时无关，0 不提前。
+ * NOTCH 中心频率 (Hz)、品质因数 Q、衰减深度 (dB) 按实测共振填写，深度 0 旁路。 */
+// 上 Pitch
 #define PITCHUP_AXIS_STAGE AXIS_LITE_STAGE_NORMAL
 /* TUNE 阶段正弦激励（绕延时结束时的实际位置摆动）：
  *   freq ≲ 位置环带宽的 1/3；幅值别超过机械许用范围的一半 */
@@ -106,7 +113,16 @@
 #define PITCHUP_TUNE_FREQ_HZ 2.0f // 正弦频率 (Hz)
 #define PITCHUP_TUNE_AMP_RAD 0.2f // 正弦幅值 (rad)
 #define PITCHUP_AXIS_GRAVITY 0.52f
+#define PITCHUP_GRAVITY_OFFSET 0.0f
+#define PITCHUP_GRAVITY_BIAS 0.0f
 #define PITCHUP_AXIS_INERTIA 0.015f
+#define PITCHUP_FRICTION_WIDTH 0.0f
+#define PITCHUP_FRICTION_COULOMB_POS 0.0f
+#define PITCHUP_FRICTION_COULOMB_NEG 0.0f
+#define PITCHUP_FRICTION_VISCOUS_POS 0.0f
+#define PITCHUP_FRICTION_VISCOUS_NEG 0.0f
+#define PITCHUP_FF_DELAY_S 0.0f
+#define PITCHUP_NOTCH {.sample_hz = 1000.0f / GIMBAL_FREQ_MS, .frequency_hz = 0.0f, .quality = 0.0f, .depth_db = 0.0f}
 #define PITCHUP_POS_KP 30.0f
 #define PITCHUP_VEL_KP 1.0f
 #define PITCHUP_VEL_KI 2.0f
@@ -123,12 +139,21 @@
 /* 姿态过渡角速度 (rad/s)：下 pitch 的速度环给定；上 pitch 位置设定的限速与前馈 */
 #define GIMBAL_POSTURE_SLEW_RATE 2.0f
 
-// yaw（本阶段 FIXED_TORQUE；闭环时 NORMAL 串级，环绕轴误差归一化到 ±π）
+// Yaw（环绕轴误差归一化到 ±π）
 #define YAW_AXIS_STAGE AXIS_LITE_STAGE_NORMAL
 #define YAW_TUNE_FREQ_HZ 2.0f // 正弦频率 (Hz)
 #define YAW_TUNE_AMP_RAD 0.2f // 正弦幅值 (rad)
 #define YAW_AXIS_GRAVITY 0.0f // yaw 无重力
+#define YAW_GRAVITY_OFFSET 0.0f
+#define YAW_GRAVITY_BIAS 0.0f
 #define YAW_AXIS_INERTIA 0.024f
+#define YAW_FRICTION_WIDTH 0.0f
+#define YAW_FRICTION_COULOMB_POS 0.0f
+#define YAW_FRICTION_COULOMB_NEG 0.0f
+#define YAW_FRICTION_VISCOUS_POS 0.0f
+#define YAW_FRICTION_VISCOUS_NEG 0.0f
+#define YAW_FF_DELAY_S 0.0f
+#define YAW_NOTCH {.sample_hz = 1000.0f / GIMBAL_FREQ_MS, .frequency_hz = 0.0f, .quality = 0.0f, .depth_db = 0.0f}
 #define YAW_POS_KP 25.0f
 #define YAW_VEL_KP 1.0f
 #define YAW_VEL_KI 2.0f

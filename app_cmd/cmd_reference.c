@@ -74,6 +74,7 @@ static bool LimitYaw(CmdReference *reference, const gimbal2cmd_data_t *feedback,
                 return false;
             target = reference->yaw_rate + dt_s / (YAW_HOLE_SPEED_LPF_TAU_S + dt_s) * (edge - reference->yaw_rate);
             yaw->acceleration = 0.0f;
+            yaw->jerk = 0.0f;
         }
     }
     reference->yaw_rate = SlewVelocity(reference->yaw_rate, target, &yaw_limits, dt_s);
@@ -131,9 +132,11 @@ static bool Aim(CmdReference *reference, const CmdSnapshot *snapshot, const CmdD
     out->pitch_x = reference->pitch.position;
     out->pitch_v = reference->pitch.velocity;
     out->pitch_a = reference->pitch.acceleration;
+    out->pitch_j = reference->pitch.jerk;
     out->yaw_x = yaw.position;
     out->yaw_v = yaw.velocity;
     out->yaw_a = yaw.acceleration;
+    out->yaw_j = yaw.jerk;
     return true;
 }
 

@@ -285,6 +285,7 @@ void AppGimbalInit(void)
      * 重力模型角 = state.position = 世界系连杆角，所以前馈里不用再补基座姿态。 */
     AxisPidLite_Init_Config_s pitchup_axis_cfg = {
         .stage = PITCHUP_AXIS_STAGE,
+        .notch = PITCHUP_NOTCH,
         .delay_ms = GIMBAL_AXIS_DELAY_MS,
         /* 轴控 VOFA：块起始通道见 app_parameter.h 的 PITCH_VOFA_*（基块 12 + 位置环 6 + 速度环 6） */
         .vofa_enable = PITCH_VOFA_ENABLE,
@@ -302,7 +303,15 @@ void AppGimbalInit(void)
             {
                 .gear_ratio = GIMBAL_AXIS_GEAR_RATIO,
                 .gravity = PITCHUP_AXIS_GRAVITY,
+                .gravity_offset = PITCHUP_GRAVITY_OFFSET,
+                .torque_bias = PITCHUP_GRAVITY_BIAS,
                 .inertia = PITCHUP_AXIS_INERTIA,
+                .friction_speed_deadband = PITCHUP_FRICTION_WIDTH,
+                .friction_coulomb_pos = PITCHUP_FRICTION_COULOMB_POS,
+                .friction_coulomb_neg = PITCHUP_FRICTION_COULOMB_NEG,
+                .friction_viscous_pos = PITCHUP_FRICTION_VISCOUS_POS,
+                .friction_viscous_neg = PITCHUP_FRICTION_VISCOUS_NEG,
+                .feedforward_delay_s = PITCHUP_FF_DELAY_S,
             },
         .pos_pid = {.kp = PITCHUP_POS_KP},
         .vel_pid =
@@ -319,7 +328,8 @@ void AppGimbalInit(void)
     BSP_ASSERT_APP_CALL(AxisPidLiteInit(&pitchup_axis, &pitchup_axis_cfg));
 
     AxisPidLite_Init_Config_s yaw_axis_cfg = {
-        .stage = YAW_AXIS_STAGE, // TODO 闭环时改 AXIS_LITE_STAGE_NORMAL
+        .stage = YAW_AXIS_STAGE,
+        .notch = YAW_NOTCH,
         .delay_ms = GIMBAL_AXIS_DELAY_MS,
         .vofa_enable = YAW_VOFA_ENABLE,
         .vofa_base_ch = YAW_VOFA_BASE_CH,
@@ -335,7 +345,15 @@ void AppGimbalInit(void)
             {
                 .gear_ratio = GIMBAL_AXIS_GEAR_RATIO,
                 .gravity = YAW_AXIS_GRAVITY,
+                .gravity_offset = YAW_GRAVITY_OFFSET,
+                .torque_bias = YAW_GRAVITY_BIAS,
                 .inertia = YAW_AXIS_INERTIA,
+                .friction_speed_deadband = YAW_FRICTION_WIDTH,
+                .friction_coulomb_pos = YAW_FRICTION_COULOMB_POS,
+                .friction_coulomb_neg = YAW_FRICTION_COULOMB_NEG,
+                .friction_viscous_pos = YAW_FRICTION_VISCOUS_POS,
+                .friction_viscous_neg = YAW_FRICTION_VISCOUS_NEG,
+                .feedforward_delay_s = YAW_FF_DELAY_S,
             },
         .pos_pid = {.kp = YAW_POS_KP},
         .vel_pid =
@@ -603,12 +621,14 @@ void AppGimbalRun(float dt, uint64_t time_stamp)
             gimbal_pitchup_ref.position = pitch_world_cmd;
             gimbal_pitchup_ref.speed = gimbal_cmd2gimbal_data.pitch_v;
             gimbal_pitchup_ref.acceleration = gimbal_cmd2gimbal_data.pitch_a;
+            gimbal_pitchup_ref.jerk = gimbal_cmd2gimbal_data.pitch_j;
             /* 顶到限位且前馈仍朝界外：清零，避免持续顶死机械限位（与规划器一致） */
             if ((pitch_world_raw != pitch_world_cmd) && (((pitch_world_raw > pitch_world_cmd) && (gimbal_pitchup_ref.speed > 0.0f)) ||
                                                          ((pitch_world_raw < pitch_world_cmd) && (gimbal_pitchup_ref.speed < 0.0f))))
             {
                 gimbal_pitchup_ref.speed = 0.0f;
                 gimbal_pitchup_ref.acceleration = 0.0f;
+                gimbal_pitchup_ref.jerk = 0.0f;
             }
         }
         else
@@ -631,6 +651,7 @@ void AppGimbalRun(float dt, uint64_t time_stamp)
             .position = gimbal_cmd2gimbal_data.yaw_x,
             .speed = gimbal_cmd2gimbal_data.yaw_v,
             .acceleration = gimbal_cmd2gimbal_data.yaw_a,
+            .jerk = gimbal_cmd2gimbal_data.yaw_j,
         };
         yaw_motor_setref = AxisPidLiteCalculate(&yaw_axis, &yaw_state, &gimbal_yaw_ref);
     }
