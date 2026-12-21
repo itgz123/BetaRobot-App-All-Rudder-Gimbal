@@ -61,18 +61,15 @@
 #define GIMBAL_ENABLE_RESEND_MS 100u // DM 使能命令重发周期 (ms)：电机晚于 STM 上电时也能进 MIT 模式
 
 /* 以下只选择上 Pitch 和 Yaw 的调试路径，不控制下 Pitch 的起落和重力补偿。
- * ACTIVE 表示处于调试配置，不等于正在输出力矩。只有 02、03、06～17 占用唯一的激励轴名额。 */
+ * 两轴独立运行，只有一个激励轴时 VOFA 自动记录该轴。 */
 #define GIMBAL_STAGE_EXCITES(stage) (AXIS_LITE_STAGE_VALID(stage) && (stage) != AXIS_LITE_STAGE_FEEDBACK_CHECK && (stage) != AXIS_LITE_STAGE_NORMAL)
 #define GIMBAL_TEST_UP GIMBAL_STAGE_EXCITES(PITCHUP_AXIS_STAGE)
 #define GIMBAL_TEST_YAW GIMBAL_STAGE_EXCITES(YAW_AXIS_STAGE)
 #define GIMBAL_TEST_ACTIVE (PITCHUP_AXIS_STAGE != AXIS_LITE_STAGE_NORMAL || YAW_AXIS_STAGE != AXIS_LITE_STAGE_NORMAL)
-/* 轴号与 VOFA 的 I19 一致：1 上 Pitch、2 Yaw；没有激励时按 VOFA_GIMBAL_AXIS 选轴。 */
-#define GIMBAL_EXCITATION_AXIS (GIMBAL_TEST_UP ? 1 : GIMBAL_TEST_YAW ? 2 : 0)
-#define GIMBAL_LOG_AXIS (GIMBAL_EXCITATION_AXIS ? GIMBAL_EXCITATION_AXIS : VOFA_GIMBAL_AXIS)
+/* 轴号与 VOFA 的 I19 一致：1 上 Pitch、2 Yaw；同时激励或均无激励时按 VOFA_GIMBAL_AXIS 选轴。 */
+#define GIMBAL_LOG_AXIS (GIMBAL_TEST_UP == GIMBAL_TEST_YAW ? VOFA_GIMBAL_AXIS : (GIMBAL_TEST_UP ? 1 : 2))
 
-/* 共用时基和通信保护。上 Pitch、Yaw 分开配置轴控；下 Pitch 只使用机构参数。 */
-#define GIMBAL_CTRL_DT_MAX_S 0.01f    // cmd、IMU、反馈处理和 PID 的单帧 dt 上限 (s)，实验超时另看 max_dt
-#define GIMBAL_TEST_MAX_AGE_US 10000u // 每台 DM 的 CAN 反馈最大年龄 (μs)，不是 VOFA 串口间隔
+#define GIMBAL_CTRL_DT_MAX_S 0.01f // cmd、IMU、反馈处理和 PID 的单帧 dt 上限 (s)
 
 /* 各轴参数含义相同，数值互不引用：
  * 重力 [Nm] = AXIS_GRAVITY × cos(实测世界系角 − GRAVITY_OFFSET [rad]) + GRAVITY_BIAS。
@@ -80,17 +77,15 @@
  * NOTCH 的 depth_db=0 旁路；11 后再填 frequency_hz、quality 和衰减深度，sample_hz 为控制频率。
  * 正式串级 POS_KP 将位置误差变成速度，VEL_KP/KI 将速度误差变成力矩，VEL_KAW [1/s] 为饱和反算增益。
  * TEST_BASE_PID 仅 06～12 使用；integral_limit 单位 Nm，不覆盖正式 PID。
- * 15～17 可将 TEST_USE_LQR 从 0 (PID) 改为 1；TEST_LQR.gain 依次为位置、速度、位置积分增益。
+ * 位置实验可将 TEST_USE_LQR 从 0 (PID) 改为 1；TEST_LQR.gain 依次为位置、速度、位置积分增益。
  * design_dt 是设计周期 (s)，LQI 的 integral_limit 单位 rad·s。零增益仅占位，不能直接启用。
- * TEST_CONFIG 是本轴的实验保护和波形。激励超限在启动时中止，运行中合力矩另受 motor_limit 和硬上限限制。 */
+ * TEST_CONFIG 只配置本轴实验波形；实验与正常控制共用最终力矩限幅。 */
 
 /* ==================== 上 Pitch：PITCHUP_* ==================== */
-#define PITCHUP_AXIS_STAGE AXIS_LITE_STAGE_GRAVITY_COARSE
+#define PITCHUP_AXIS_STAGE AXIS_LITE_STAGE_POSITION_COARSE
 #define PITCHUP_AXIS_DELAY_MS 5000u                         // 定时实验等待时间 (ms)，03 和 NORMAL 不等待
 #define PITCHUP_CTRL_LPF_RC 0.004f                          // 电机速度一阶低通时间常数 (s)
 #define PITCHUP_CTRL_SPEED_MA_ENABLE 1                      // 低通后再做 2 点滑动平均
-#define PITCHUP_TEST_RAW_SPEED_LIMIT 6.0f                   // 原始电机速度绝对值上限 (rad/s)，未低通
-#define PITCHUP_TEST_MARGIN 0.02f                           // 激励时距机械端点的最小余量 (rad)
 #define GIMBAL_PITCHUP_TORQUE_MAX 10.0f                     // 电机硬上限 (Nm)，不超过 DM 量程
 #define PITCHUP_TORQUE_DIRECTION LIB_MOTOR_DIRECTION_NORMAL // 只改变上 Pitch 最终下发方向，不反转已标定的编码器反馈
 #define PITCHUP_NOTCH {.sample_hz = 500.0f, .depth_db = 0.0f}
@@ -105,18 +100,17 @@
 #define PITCHUP_VEL_KAW 2.0f
 #define PITCHUP_VEL_I_LIMIT 0.25f // 积分限幅 (Nm)
 
-#define PITCHUP_TEST_BASE_PID {.enabled = true, .position_kp = 2.0f, .velocity_kp = 0.1f, .velocity_ki = 0.0f, .integral_limit = 0.05f}
+/* 本车已有串级参数，06～12 直接复用上面的正式 PID（含变速积分）；未知云台再单独配置临时增益。 */
+#define PITCHUP_TEST_BASE_PID {.enabled = false}
 #define PITCHUP_TEST_USE_LQR 0
 #define PITCHUP_TEST_LQR {.gain = {0.0f, 0.0f, 0.0f}, .design_dt = 0.002f, .integral_limit = 0.0f}
 #define PITCHUP_TEST_CONFIG                                                                                                                                    \
     {                                                                                                                                                          \
-        .max_dt = 0.006f,       /* 单拍实际 dt 上限 (s)，超出即中止，不是 PID 的 dt 钳位 */                                                                    \
-        .motor_limit = 10.00f,  /* 实验电机力矩上限 (Nm)：启动前校验激励，运行时限制含前馈和闭环的总力矩 */                                                    \
         .duration = 60.0f,      /* 01 反馈检查时长 (s)，03 持续补重力，不计时 */                                                                               \
         .pulse_first = 1.00f,   /* 02 判向脉冲幅值 (输出侧 Nm) */                                                                                              \
         .pulse_width = 0.100f,  /* 02 向脉宽 (s)，按控制周期离散 */                                                                                            \
-        .distance = 0.08f,      /* Jerk 单程有符号位移 (rad)，从本档起点出发再返回 */                                                                          \
-        .vmax = 0.10f,          /* 规划最大速度 (rad/s) */                                                                                                     \
+        .distance = 0.2f,       /* Jerk 单程有符号位移 (rad)，从本档起点出发再返回 */                                                                          \
+        .vmax = 0.25f,          /* 0.2 rad 单程留约 0.47 s 匀速段，便于观察跟踪误差 */                                                                          \
         .amax = 1.0f,           /* 规划最大加速度 (rad/s²) */                                                                                                  \
         .jmax = 12.0f,          /* 规划最大加加速度 (rad/s³) */                                                                                                \
         .dwell = 0.25f,         /* 每个往返端点的停留时间 (s) */                                                                                               \
@@ -137,7 +131,6 @@
 /* 下 Pitch 只用连杆世界角重力模型，起落和到顶控制由 app 处理。 */
 #define PITCHDOWN_CTRL_LPF_RC 0.004f      // 电机速度一阶低通时间常数 (s)
 #define PITCHDOWN_CTRL_SPEED_MA_ENABLE 1  // 低通后再做 2 点滑动平均
-#define PITCHDOWN_RAW_SPEED_LIMIT 6.0f    // 原始电机速度绝对值上限 (rad/s)，未低通
 #define GIMBAL_PITCHDOWN_TORQUE_MAX 10.0f // 电机硬上限 (Nm)，不超过 DM 量程
 #define GIMBAL_PITCHDOWN_GRAVITY 2.0f     // 下连杆水平时的重力补偿 (Nm)
 
@@ -146,7 +139,6 @@
 #define YAW_AXIS_DELAY_MS 5000u       // 定时实验等待时间 (ms)，03 和 NORMAL 不等待
 #define YAW_CTRL_LPF_RC 0.004f        // 电机速度一阶低通时间常数 (s)
 #define YAW_CTRL_SPEED_MA_ENABLE 1    // 低通后再做 2 点滑动平均
-#define YAW_TEST_RAW_SPEED_LIMIT 6.0f // 原始电机速度绝对值上限 (rad/s)，未低通
 #define GIMBAL_YAW_TORQUE_MAX 10.0f   // 电机硬上限 (Nm)，不超过 DM 量程
 #define YAW_NOTCH {.sample_hz = 500.0f, .depth_db = 0.0f}
 #define YAW_AXIS_FRICTION .friction_mode = AXIS_FRICTION_NONE
@@ -166,8 +158,6 @@
 #define YAW_TEST_LQR {.gain = {0.0f, 0.0f, 0.0f}, .design_dt = 0.002f, .integral_limit = 0.0f}
 #define YAW_TEST_CONFIG                                                                                                                                        \
     {                                                                                                                                                          \
-        .max_dt = 0.006f,       /* 单拍实际 dt 上限 (s)，超出即中止，不是 PID 的 dt 钳位 */                                                                    \
-        .motor_limit = 1.00f,   /* 实验电机力矩上限 (Nm)：启动前校验激励，运行时限制含前馈和闭环的总力矩 */                                                    \
         .duration = 8.0f,       /* 01 反馈检查时长 (s)，03 持续补重力，不计时 */                                                                               \
         .pulse_first = 1.00f,   /* 02 判向脉冲幅值 (输出侧 Nm) */                                                                                              \
         .pulse_width = 0.100f,  /* 02 判向脉宽 (s)，按控制周期离散 */                                                                                          \

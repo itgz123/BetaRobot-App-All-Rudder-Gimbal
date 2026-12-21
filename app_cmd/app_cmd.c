@@ -114,13 +114,6 @@ static void ReadSnapshot(void)
     snapshot.gimbal_online = LibSignalFresh(&gimbal_feedback, now_ms * 1000u, CMD_FEEDBACK_TIMEOUT_MS * 1000u);
     snapshot.shoot_online = LibSignalFresh(&shoot_feedback, now_ms * 1000u, CMD_FEEDBACK_TIMEOUT_MS * 1000u);
     snapshot.intent = CmdInputSbus(&input, remote.ch, SBUS_CHANNEL_COUNT, online);
-    /* 调试时保留总使能和姿态档位，下 Pitch 仍按原过洞流程起落。屏蔽摇杆、底盘、发射和视觉。 */
-    if (GIMBAL_TEST_ACTIVE)
-    {
-        snapshot.intent = (CmdIntent){.enabled = snapshot.intent.enabled && !remote.failsafe && !remote.frame_lost,
-                                      .mode = snapshot.intent.mode,
-                                      .drive = DRIVE_DISABLED};
-    }
 }
 
 static void Publish(void)

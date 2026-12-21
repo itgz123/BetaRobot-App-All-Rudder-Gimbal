@@ -105,9 +105,6 @@ static AxisLiteRef_s gimbal_yaw_ref;
 
 /* 上次周期重发使能的时刻 (ms) */
 static uint64_t gimbal_enable_last_ms = 0;
-/* 可以有多个 FEEDBACK_CHECK，但只允许一个轴主动激励，避免同时运动且 VOFA 只记录其中一轴。 */
-static_assert(GIMBAL_TEST_UP + GIMBAL_TEST_YAW <= 1, "Select one excitation axis; use FEEDBACK_CHECK for zero torque on the other axis");
-static_assert(AXIS_LITE_STAGE_VALID(PITCHUP_AXIS_STAGE) && AXIS_LITE_STAGE_VALID(YAW_AXIS_STAGE), "Invalid axis stage");
 
 /* 三轴力矩设定值 (Nm)：上 Pitch、Yaw 来自轴控，下 Pitch 由 app 合成。 */
 static float pitchdown_motor_setref = 0.0f;
@@ -146,47 +143,10 @@ static void GimbalDMMotorSetMode(void *owner)
     DrvDMMotorSendCmd((DrvDMMotor_s *)owner, DRV_DM_CMD_MOTOR_MODE);
 }
 
-/* 三轴均须有新鲜且已使能的 DM 反馈。raw_speed_limit 是各轴原始电机速度上限 (rad/s)。 */
-static bool MotorReady(const DrvDMMotorData_s *motor, uint64_t now_us, float raw_speed_limit)
-{
-    return motor->error == DRV_DM_STATE_ENABLED && motor->timestamp_us && now_us >= motor->timestamp_us &&
-           now_us - motor->timestamp_us < GIMBAL_TEST_MAX_AGE_US && fabsf(motor->speed) < raw_speed_limit && isfinite(motor->position) &&
-           isfinite(motor->torque);
-}
-
-/* Yaw 实验要求下 Pitch 到顶；上 Pitch 实验检查编码器关节行程。 */
-static bool TestGeometryValid(void)
-{
-    if (GIMBAL_TEST_YAW)
-        return gimbal_pitchdown_pos >= pitchdown_position_max - GIMBAL_POSTURE_STAND_EPS;
-    return gimbal_pitchup_pos > PITCH_POS_LIMIT_MIN + PITCHUP_TEST_MARGIN && gimbal_pitchup_pos < PITCH_POS_LIMIT_MAX - PITCHUP_TEST_MARGIN;
-}
-
-/* 仅在 GIMBAL_EXCITATION_AXIS 非零时调用。观测轴另由 GIMBAL_LOG_AXIS 决定。 */
-static AxisPidLiteInstance *TestAxis(void)
-{
-    return GIMBAL_TEST_UP ? &pitchup_axis : &yaw_axis;
-}
-
-/* 上 Pitch、Yaw 先按 PID 初始化。15～17 可把被测轴的反馈回调换成 LQR/LQI，不另建轨迹或力矩输出路径。
- * 回调持有 lqr 指针，实例必须比初始化函数活得久；design_dt 要和离线设计 K 的周期一致。 */
-static bool InitTestController(void)
-{
-    const bool use_lqr = GIMBAL_TEST_UP ? PITCHUP_TEST_USE_LQR : YAW_TEST_USE_LQR;
-    if (!GIMBAL_EXCITATION_AXIS || !use_lqr)
-        return true;
-    AxisPidLiteInstance *selected = TestAxis();
-    const AxisLiteStage_e stage = selected->stages.stage;
-    static AxisLqrLiteInstance lqr;
-    AxisLqrLiteConfig_s config = GIMBAL_TEST_UP ? (AxisLqrLiteConfig_s)PITCHUP_TEST_LQR : (AxisLqrLiteConfig_s)YAW_TEST_LQR;
-    config.wrap_range = selected->stages.wrap_range;
-    return stage >= AXIS_LITE_STAGE_POSITION_TUNE && config.gain[0] > 0.0f && config.gain[1] > 0.0f && AxisLqrLiteBind(&lqr, &config, &selected->axis);
-}
-
 #if VOFA_GIMBAL_AXIS
 /* I0 由 VOFA 驱动写时间戳。I1～3 是当前反馈，即使失能也会更新；I4～14 是本拍控制量。
  * 实验 I19 用 24 位整数存入 float：[23:20]=0xB，[19:18]轴号，[17:13]Stage 编号，
- * [12:10]实验状态(0 空闲/1 等待/2 运行/3 完成/4 中止/5 触限仅重力)，[9:7]机构姿态，[6:5]安全状态，
+ * [12:10]实验状态(0 空闲/1 等待/2 运行/3 完成/4 旧录波中止/5 触限暂停)，[9:7]机构姿态，[6:5]安全状态，
  * [4:3]控制模式，[2]饱和，[1]控制样本有效，[0]DM 协议使能。全 NORMAL 仍用旧 0xA1 格式。 */
 static void RecordAxis(const AxisPidLiteInstance *inst, const AxisLiteState_s *state, const DrvDMMotorData_s *raw)
 {
@@ -374,7 +334,7 @@ void AppGimbalInit(void)
     DaemonConfig(yaw_motor.daemon, &yaw_daemon_cfg);
 
     /* ---- 4. 上 Pitch 和 Yaw 轴控（axis_pid_lite）----
-     * stage 选任务，experiment 设激励和保护，bootstrap 是辨识期临时增益，params 是各轴模型。
+     * stage 选任务，experiment 设激励波形，bootstrap 是辨识期临时增益，params 是各轴模型。
      * 重力模型角 = state.position = 世界系连杆角，所以前馈里不用再补基座姿态。 */
     static const AxisPidLite_Init_Config_s pitchup_axis_cfg = {
         .stage = PITCHUP_AXIS_STAGE,
@@ -433,11 +393,18 @@ void AppGimbalInit(void)
         .dt_max = GIMBAL_CTRL_DT_MAX_S,
     };
     BSP_ASSERT_APP_CALL(AxisPidLiteInit(&yaw_axis, &yaw_axis_cfg));
-    if (!InitTestController())
+    if (GIMBAL_TEST_UP && PITCHUP_TEST_USE_LQR)
     {
-        /* 绑定失败时让被测轴的 Step 拒绝输出，不能悄悄换回 PID 做实验。 */
-        TestAxis()->axis.params = NULL;
-        BSP_ASSERT_APP();
+        static AxisLqrLiteInstance pitchup_lqr;
+        const AxisLqrLiteConfig_s config = PITCHUP_TEST_LQR;
+        BSP_ASSERT_APP_CALL(!AxisLqrLiteBind(&pitchup_lqr, &config, &pitchup_axis.axis));
+    }
+    if (GIMBAL_TEST_YAW && YAW_TEST_USE_LQR)
+    {
+        static AxisLqrLiteInstance yaw_lqr;
+        AxisLqrLiteConfig_s config = YAW_TEST_LQR;
+        config.wrap_range = yaw_axis.stages.wrap_range;
+        BSP_ASSERT_APP_CALL(!AxisLqrLiteBind(&yaw_lqr, &config, &yaw_axis.axis));
     }
 
     // ---- 4.5 IMU：BMI088 通信（app 直接 Register/Config，ESKF 只读不碰硬件）----
@@ -622,13 +589,6 @@ void AppGimbalRun(float dt, uint64_t time_stamp)
         !isfinite(gimbal_pitchdown_pos) || !isfinite(pitchdown_ctrl.data.speed) || !isfinite(yaw_state.position) || !isfinite(yaw_state.speed) ||
         !isfinite(gimbal_yaw_rel) || !isfinite(yaw_ctrl.data.speed))
         gimbal_safety_state = GIMBAL_SAFETY_STATE_FEEDBACK_INVALID;
-    if (GIMBAL_TEST_ACTIVE)
-    {
-        const uint64_t now_us = DWT_GetTimeUs();
-        if (!MotorReady(&pitchup_data, now_us, PITCHUP_TEST_RAW_SPEED_LIMIT) || !MotorReady(&yaw_data, now_us, YAW_TEST_RAW_SPEED_LIMIT) ||
-            !MotorReady(&pitchdown_data, now_us, PITCHDOWN_RAW_SPEED_LIMIT))
-            gimbal_safety_state = GIMBAL_SAFETY_STATE_FEEDBACK_INVALID;
-    }
     if (gimbal_safety_state != GIMBAL_SAFETY_STATE_NORMAL)
         gimbal_cmd2gimbal_data = (cmd2gimbal_data_t){0};
     gimbal_state = GimbalPostureUpdate(&posture, gimbal_cmd2gimbal_data.mode, gimbal_pitchdown_pos, gimbal_yaw_rel);
@@ -656,16 +616,12 @@ void AppGimbalRun(float dt, uint64_t time_stamp)
     yaw_motor_setref = 0.0f;
 
     // ---- 7. 上 Pitch 和 Yaw 给定 ----
-    /* 调试：01 给零，02 仅发脉冲；其余阶段使能即补重力，混用时 NORMAL 收到 NULL 只补重力。
-     * 上 Pitch 触限只停运动，不撤重力；Yaw 不满足直立条件仍中止。 */
-    if (GIMBAL_TEST_ACTIVE && pitch_on)
+    /* 上 Pitch 实验只看实际机械边界，越界暂停运动，回到范围内继续。 */
+    if (pitch_on && PITCHUP_AXIS_STAGE != AXIS_LITE_STAGE_NORMAL)
     {
-        if (GIMBAL_TEST_UP && !TestGeometryValid())
-            AxisStageLimitMotion(&pitchup_axis.stages, &pitchup_axis.axis);
-        else if (GIMBAL_TEST_YAW && !TestGeometryValid())
-            AxisStageAbort(&yaw_axis.stages, &yaw_axis.axis);
+        const bool outside = gimbal_pitchup_pos < PITCH_POS_LIMIT_MIN || gimbal_pitchup_pos > PITCH_POS_LIMIT_MAX;
+        AxisStageSetMotionLimited(&pitchup_axis.stages, &pitchup_axis.axis, outside);
         pitchup_motor_setref = AxisPidLiteStep(&pitchup_axis, &pitchup_state, NULL, dt_s);
-        yaw_motor_setref = AxisPidLiteStep(&yaw_axis, &yaw_state, NULL, dt_s);
     }
     else if (pitch_on)
     {
@@ -732,7 +688,7 @@ void AppGimbalRun(float dt, uint64_t time_stamp)
     }
 
     // setref-yaw：外部设定值来自 cmd（世界系 yaw；过洞限位已在 cmd 用 IMU + yaw 编码器夹好）
-    if (!GIMBAL_TEST_ACTIVE && yaw_on)
+    if (yaw_on)
     {
         gimbal_yaw_ref = (AxisLiteRef_s){
             .position = gimbal_cmd2gimbal_data.yaw_x,
