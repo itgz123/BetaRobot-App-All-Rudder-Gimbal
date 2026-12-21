@@ -51,62 +51,52 @@
 #define GIMBAL_DM_CAN_TIMEOUT_MS 1
 
 /*============================================
- *              三轴控制核（lib_motor 反馈后处理）
- *============================================*/
-/* 速度低通 RC (s)：DM 内部测速在静止时有 ±0.04 rad/s 的 Nyquist 抖动，
- * 一阶 RC 只压一半，再串 2 点滑动平均把该分量消掉。TODO 实车整定 */
-#define GIMBAL_CTRL_LPF_RC 0.004f
-#define GIMBAL_CTRL_DT_MAX_S 0.01f    // 单帧 dt 上限 (s)
-#define GIMBAL_CTRL_SPEED_MA_ENABLE 1 // 1 = 速度串联 2 点滑动平均
-
-/*============================================
- *              三轴轴控（axis_pid_lite）
+ *              上 Pitch、Yaw 轴控（axis_pid_lite）
  *============================================*/
 #include "app_vofa_cfg.h"
-#if VOFA_GIMBAL_AXIS == 0
-#define PITCH_VOFA_ENABLE 0
-#define PITCH_VOFA_BASE_CH 0
-#define PITCH_VOFA_POS_BASE_CH 0
-#define PITCH_VOFA_VEL_BASE_CH 0
-#define YAW_VOFA_ENABLE 0
-#define YAW_VOFA_BASE_CH 0
-#define YAW_VOFA_POS_BASE_CH 0
-#define YAW_VOFA_VEL_BASE_CH 0
-#elif VOFA_GIMBAL_AXIS == 1
-#define PITCH_VOFA_ENABLE 1
-#define PITCH_VOFA_BASE_CH 1
-#define PITCH_VOFA_POS_BASE_CH 13
-#define PITCH_VOFA_VEL_BASE_CH 19
-#define YAW_VOFA_ENABLE 0
-#define YAW_VOFA_BASE_CH 0
-#define YAW_VOFA_POS_BASE_CH 0
-#define YAW_VOFA_VEL_BASE_CH 0
-#elif VOFA_GIMBAL_AXIS == 2
-#define PITCH_VOFA_ENABLE 0
-#define PITCH_VOFA_BASE_CH 0
-#define PITCH_VOFA_POS_BASE_CH 0
-#define PITCH_VOFA_VEL_BASE_CH 0
-#define YAW_VOFA_ENABLE 1
-#define YAW_VOFA_BASE_CH 1
-#define YAW_VOFA_POS_BASE_CH 13
-#define YAW_VOFA_VEL_BASE_CH 19
+#include "lib_axis_lite_def.h"
+#if defined(GIMBAL_AXIS_PASSIVE_DIAG) || defined(GIMBAL_AXIS_ZERO_DIAG)
+#error "Retired diagnostic build. Select an AXIS_LITE_STAGE in app_parameter.h and use the default build."
 #endif
-/* 轴控 BASE 块占 CH1~12；不要打开 POS/VEL PID 块（从 CH13 起，会超出 VOFA_CHANNELS=19）。
- * ESKF 标定同样占 CH1~19，与轴控 VOFA 不能同时开（下方 #error）。 */
-
-/* 三轴阶段：pitchdown 用 FIXED_TORQUE + app 层速度环（老代码同款），
- *   pitchup 现在是 TUNE（正弦激励整定位置/速度环 PID，正弦参数见 PITCHUP_TUNE_*），
- *   yaw 仍 FIXED_TORQUE（零力矩）。整定完 pitchup 后改 AXIS_LITE_STAGE_NORMAL。 */
-#define GIMBAL_AXIS_DELAY_MS 5000    // 轴控启动延时 (ms)：上电先静置
 #define GIMBAL_ENABLE_RESEND_MS 100u // DM 使能命令重发周期 (ms)：电机晚于 STM 上电时也能进 MIT 模式
 
-// 上 pitch（TUNE 整定中；正定完改 NORMAL：位置环输出速度设定，速度环输出力矩）
-#define PITCHUP_AXIS_STAGE AXIS_LITE_STAGE_NORMAL
-/* TUNE 阶段正弦激励（绕延时结束时的实际位置摆动）：
- *   freq ≲ 位置环带宽的 1/3；幅值别超过机械许用范围的一半 */
-// 装车后需要重调
-#define PITCHUP_TUNE_FREQ_HZ 2.0f // 正弦频率 (Hz)
-#define PITCHUP_TUNE_AMP_RAD 0.2f // 正弦幅值 (rad)
+/* 以下只选择上 Pitch 和 Yaw 的调试路径，不控制下 Pitch 的起落和重力补偿。
+ * ACTIVE 表示处于调试配置，不等于正在输出力矩。只有 02、03、06～17 占用唯一的激励轴名额。 */
+#define GIMBAL_STAGE_EXCITES(stage) (AXIS_LITE_STAGE_VALID(stage) && (stage) != AXIS_LITE_STAGE_FEEDBACK_CHECK && (stage) != AXIS_LITE_STAGE_NORMAL)
+#define GIMBAL_TEST_UP GIMBAL_STAGE_EXCITES(PITCHUP_AXIS_STAGE)
+#define GIMBAL_TEST_YAW GIMBAL_STAGE_EXCITES(YAW_AXIS_STAGE)
+#define GIMBAL_TEST_ACTIVE (PITCHUP_AXIS_STAGE != AXIS_LITE_STAGE_NORMAL || YAW_AXIS_STAGE != AXIS_LITE_STAGE_NORMAL)
+/* 轴号与 VOFA 的 I19 一致：1 上 Pitch、2 Yaw；没有激励时按 VOFA_GIMBAL_AXIS 选轴。 */
+#define GIMBAL_EXCITATION_AXIS (GIMBAL_TEST_UP ? 1 : GIMBAL_TEST_YAW ? 2 : 0)
+#define GIMBAL_LOG_AXIS (GIMBAL_EXCITATION_AXIS ? GIMBAL_EXCITATION_AXIS : VOFA_GIMBAL_AXIS)
+
+/* 共用时基和通信保护。上 Pitch、Yaw 分开配置轴控；下 Pitch 只使用机构参数。 */
+#define GIMBAL_CTRL_DT_MAX_S 0.01f    // cmd、IMU、反馈处理和 PID 的单帧 dt 上限 (s)，实验超时另看 max_dt
+#define GIMBAL_TEST_MAX_AGE_US 10000u // 每台 DM 的 CAN 反馈最大年龄 (μs)，不是 VOFA 串口间隔
+
+/* 各轴参数含义相同，数值互不引用：
+ * 重力 [Nm] = AXIS_GRAVITY × cos(实测世界系角 − GRAVITY_OFFSET [rad]) + GRAVITY_BIAS。
+ * AXIS_INERTIA [kg·m²] 乘参考加速度；09 后在 AXIS_FRICTION 中填分方向摩擦参数。
+ * NOTCH 的 depth_db=0 旁路；11 后再填 frequency_hz、quality 和衰减深度，sample_hz 为控制频率。
+ * 正式串级 POS_KP 将位置误差变成速度，VEL_KP/KI 将速度误差变成力矩，VEL_KAW [1/s] 为饱和反算增益。
+ * TEST_BASE_PID 仅 06～12 使用；integral_limit 单位 Nm，不覆盖正式 PID。
+ * 15～17 可将 TEST_USE_LQR 从 0 (PID) 改为 1；TEST_LQR.gain 依次为位置、速度、位置积分增益。
+ * design_dt 是设计周期 (s)，LQI 的 integral_limit 单位 rad·s。零增益仅占位，不能直接启用。
+ * TEST_CONFIG 是本轴的实验保护和波形。激励超限在启动时中止，运行中合力矩另受 motor_limit 和硬上限限制。 */
+
+/* ==================== 上 Pitch：PITCHUP_* ==================== */
+#define PITCHUP_AXIS_STAGE AXIS_LITE_STAGE_GRAVITY_COARSE
+#define PITCHUP_AXIS_DELAY_MS 5000u                         // 定时实验等待时间 (ms)，03 和 NORMAL 不等待
+#define PITCHUP_CTRL_LPF_RC 0.004f                          // 电机速度一阶低通时间常数 (s)
+#define PITCHUP_CTRL_SPEED_MA_ENABLE 1                      // 低通后再做 2 点滑动平均
+#define PITCHUP_TEST_RAW_SPEED_LIMIT 6.0f                   // 原始电机速度绝对值上限 (rad/s)，未低通
+#define PITCHUP_TEST_MARGIN 0.02f                           // 激励时距机械端点的最小余量 (rad)
+#define GIMBAL_PITCHUP_TORQUE_MAX 10.0f                     // 电机硬上限 (Nm)，不超过 DM 量程
+#define PITCHUP_TORQUE_DIRECTION LIB_MOTOR_DIRECTION_NORMAL // 只改变上 Pitch 最终下发方向，不反转已标定的编码器反馈
+#define PITCHUP_NOTCH {.sample_hz = 500.0f, .depth_db = 0.0f}
+#define PITCHUP_AXIS_FRICTION .friction_mode = AXIS_FRICTION_NONE
+#define PITCHUP_GRAVITY_OFFSET 0.0f
+#define PITCHUP_GRAVITY_BIAS 0.0f
 #define PITCHUP_AXIS_GRAVITY 0.52f
 #define PITCHUP_AXIS_INERTIA 0.015f
 #define PITCHUP_POS_KP 30.0f
@@ -115,29 +105,54 @@
 #define PITCHUP_VEL_KAW 2.0f
 #define PITCHUP_VEL_I_LIMIT 0.25f // 积分限幅 (Nm)
 
-// 下 pitch（老代码一直是 FIXED_TORQUE，速度环/耦合在 app 层叠加）
-/* 下 pitch 重力前馈幅值 (Nm)：
- *   前馈 = 本值 × cos(连杆世界系角)，世界系角 = 关节位置线性映射到 34.053°~73.731°
- *   （robot_def.h 的 pitchdown_link_angle_min/max）再减基座 pitch（IMU 的 base_pitch）。
- * 轴控里的 gravity 置 0 —— 模型改在 app 层算，因为要用基座姿态。 */
-#define PITCHDOWN_AXIS_STAGE AXIS_LITE_STAGE_FIXED_TORQUE
-#define PITCHDOWN_AXIS_GRAVITY 2.0f
-#define PITCHDOWN_AXIS_INERTIA 0.0f
-/* app 层下 pitch 附加力矩（现在开始调下 pitch，先用老代码的整定值）：
- *   上升/下降速度环增益 (Nm/(rad/s))、直立时固定偏置 (Nm)、上→下 pitch 耦合系数 */
-/* 直立偏置的施加判据：**只看编码器关节角**（不用含 IMU 的世界系角），
- * 下 pitch 进入 pitchdown_position_max 的这个窗口内就叠加 GIMBAL_PITCHDOWN_TORQUE_BIAS。 */
-#define GIMBAL_PITCHDOWN_BIAS_BAND DEG_TO_RAD(5) // 判"到顶"的编码器窗口 (rad)
-#define GIMBAL_PITCHDOWN_VEL_KV 1.5f             // 速度环增益（立起中 v_ref=+SLEW，驱动位置增大）
-#define GIMBAL_PITCHDOWN_TORQUE_BIAS 2.0f        // 直立时叠加，补偿重力前馈残差
-#define PITCH_UP2DOWN_KP 0.0f                    // 上→下 pitch 耦合（老代码 0.0）
-/* 姿态过渡角速度 (rad/s)：下 pitch 的速度环给定；上 pitch 位置设定的限速与前馈 */
-#define GIMBAL_POSTURE_SLEW_RATE 2.0f
+#define PITCHUP_TEST_BASE_PID {.enabled = true, .position_kp = 2.0f, .velocity_kp = 0.1f, .velocity_ki = 0.0f, .integral_limit = 0.05f}
+#define PITCHUP_TEST_USE_LQR 0
+#define PITCHUP_TEST_LQR {.gain = {0.0f, 0.0f, 0.0f}, .design_dt = 0.002f, .integral_limit = 0.0f}
+#define PITCHUP_TEST_CONFIG                                                                                                                                    \
+    {                                                                                                                                                          \
+        .max_dt = 0.006f,       /* 单拍实际 dt 上限 (s)，超出即中止，不是 PID 的 dt 钳位 */                                                                    \
+        .motor_limit = 10.00f,  /* 实验电机力矩上限 (Nm)：启动前校验激励，运行时限制含前馈和闭环的总力矩 */                                                    \
+        .duration = 60.0f,      /* 01 反馈检查时长 (s)，03 持续补重力，不计时 */                                                                               \
+        .pulse_first = 1.00f,   /* 02 判向脉冲幅值 (输出侧 Nm) */                                                                                              \
+        .pulse_width = 0.100f,  /* 02 向脉宽 (s)，按控制周期离散 */                                                                                            \
+        .distance = 0.08f,      /* Jerk 单程有符号位移 (rad)，从本档起点出发再返回 */                                                                          \
+        .vmax = 0.10f,          /* 规划最大速度 (rad/s) */                                                                                                     \
+        .amax = 1.0f,           /* 规划最大加速度 (rad/s²) */                                                                                                  \
+        .jmax = 12.0f,          /* 规划最大加加速度 (rad/s³) */                                                                                                \
+        .dwell = 0.25f,         /* 每个往返端点的停留时间 (s) */                                                                                               \
+        .preview = 0.0f,        /* 位置轨迹前馈预览 (s)，只提前摩擦和惯量，0 关闭 */                                                                           \
+        .cycles = 2,            /* 每档完整往返次数，或正弦周期数 */                                                                                           \
+        .levels = 3,            /* 递增档数：09 只缩放 vmax，16 同步缩放 vmax、amax 和 jmax */                                                                 \
+        .velocity_sine = false, /* 14 速度环：false 用 Jerk 速度，true 用正弦轨迹速度 */                                                                       \
+        .sine = {.freq = 0.5f, .amplitude = 0.03f},                                                                                                            \
+        /* 13/15 及可选 14：Hz、rad；最大位移为 2 倍振幅 */ /* 11 连续扫频：Hz、Nm、总时长 s */                                                                \
+        .chirp = {.start_freq = 1.0f,                                                                                                                          \
+                  .end_freq = 60.0f,                                                                                                                           \
+                  .amplitude_start = 0.01f,                                                                                                                    \
+                  .amplitude_end = 0.01f,                                                                                                                      \
+                  .duration = 10.0f}, /* 12 逐频单音：Hz、Nm，每频点持续时间及间隔为 s */                                                                      \
+        .sweep = {.start_freq = 1.0f, .freq_step = 2.0f, .num_freqs = 8, .amplitude = 0.01f, .duration = 2.0f, .interval = 0.5f},                              \
+    }
 
-// yaw（本阶段 FIXED_TORQUE；闭环时 NORMAL 串级，环绕轴误差归一化到 ±π）
-#define YAW_AXIS_STAGE AXIS_LITE_STAGE_NORMAL
-#define YAW_TUNE_FREQ_HZ 2.0f // 正弦频率 (Hz)
-#define YAW_TUNE_AMP_RAD 0.2f // 正弦幅值 (rad)
+/* 下 Pitch 只用连杆世界角重力模型，起落和到顶控制由 app 处理。 */
+#define PITCHDOWN_CTRL_LPF_RC 0.004f      // 电机速度一阶低通时间常数 (s)
+#define PITCHDOWN_CTRL_SPEED_MA_ENABLE 1  // 低通后再做 2 点滑动平均
+#define PITCHDOWN_RAW_SPEED_LIMIT 6.0f    // 原始电机速度绝对值上限 (rad/s)，未低通
+#define GIMBAL_PITCHDOWN_TORQUE_MAX 10.0f // 电机硬上限 (Nm)，不超过 DM 量程
+#define GIMBAL_PITCHDOWN_GRAVITY 2.0f     // 下连杆水平时的重力补偿 (Nm)
+
+/* ==================== Yaw：YAW_* ==================== */
+#define YAW_AXIS_STAGE AXIS_LITE_STAGE_FEEDBACK_CHECK
+#define YAW_AXIS_DELAY_MS 5000u       // 定时实验等待时间 (ms)，03 和 NORMAL 不等待
+#define YAW_CTRL_LPF_RC 0.004f        // 电机速度一阶低通时间常数 (s)
+#define YAW_CTRL_SPEED_MA_ENABLE 1    // 低通后再做 2 点滑动平均
+#define YAW_TEST_RAW_SPEED_LIMIT 6.0f // 原始电机速度绝对值上限 (rad/s)，未低通
+#define GIMBAL_YAW_TORQUE_MAX 10.0f   // 电机硬上限 (Nm)，不超过 DM 量程
+#define YAW_NOTCH {.sample_hz = 500.0f, .depth_db = 0.0f}
+#define YAW_AXIS_FRICTION .friction_mode = AXIS_FRICTION_NONE
+#define YAW_GRAVITY_OFFSET 0.0f
+#define YAW_GRAVITY_BIAS 0.0f
+/* Yaw 正式串级，增益含义同上 Pitch。位置误差按 2π 取最短路径。 */
 #define YAW_AXIS_GRAVITY 0.0f // yaw 无重力
 #define YAW_AXIS_INERTIA 0.024f
 #define YAW_POS_KP 25.0f
@@ -146,11 +161,50 @@
 #define YAW_VEL_KAW 2.0f
 #define YAW_VEL_I_LIMIT 0.2f // 积分限幅 (Nm)
 
+#define YAW_TEST_BASE_PID {.enabled = true, .position_kp = 2.0f, .velocity_kp = 0.1f, .velocity_ki = 0.0f, .integral_limit = 0.05f}
+#define YAW_TEST_USE_LQR 0
+#define YAW_TEST_LQR {.gain = {0.0f, 0.0f, 0.0f}, .design_dt = 0.002f, .integral_limit = 0.0f}
+#define YAW_TEST_CONFIG                                                                                                                                        \
+    {                                                                                                                                                          \
+        .max_dt = 0.006f,       /* 单拍实际 dt 上限 (s)，超出即中止，不是 PID 的 dt 钳位 */                                                                    \
+        .motor_limit = 1.00f,   /* 实验电机力矩上限 (Nm)：启动前校验激励，运行时限制含前馈和闭环的总力矩 */                                                    \
+        .duration = 8.0f,       /* 01 反馈检查时长 (s)，03 持续补重力，不计时 */                                                                               \
+        .pulse_first = 1.00f,   /* 02 判向脉冲幅值 (输出侧 Nm) */                                                                                              \
+        .pulse_width = 0.100f,  /* 02 判向脉宽 (s)，按控制周期离散 */                                                                                          \
+        .distance = 0.08f,      /* Jerk 单程有符号位移 (rad)，从本档起点出发再返回 */                                                                          \
+        .vmax = 0.10f,          /* 规划最大速度 (rad/s) */                                                                                                     \
+        .amax = 1.0f,           /* 规划最大加速度 (rad/s²) */                                                                                                  \
+        .jmax = 12.0f,          /* 规划最大加加速度 (rad/s³) */                                                                                                \
+        .dwell = 0.25f,         /* 每个往返端点的停留时间 (s) */                                                                                               \
+        .preview = 0.0f,        /* 位置轨迹前馈预览 (s)，只提前摩擦和惯量，0 关闭 */                                                                           \
+        .cycles = 2,            /* 每档完整往返次数，或正弦周期数 */                                                                                           \
+        .levels = 3,            /* 递增档数：09 只缩放 vmax，16 同步缩放 vmax、amax 和 jmax */                                                                 \
+        .velocity_sine = false, /* 14 速度环：false 用 Jerk 速度，true 用正弦轨迹速度 */                                                                       \
+        .sine = {.freq = 0.5f, .amplitude = 0.03f},                                                                                                            \
+        /* 13/15 及可选 14：Hz、rad；最大位移为 2 倍振幅 */ /* 11 连续扫频：Hz、Nm、总时长 s */                                                                \
+        .chirp = {.start_freq = 1.0f,                                                                                                                          \
+                  .end_freq = 60.0f,                                                                                                                           \
+                  .amplitude_start = 0.01f,                                                                                                                    \
+                  .amplitude_end = 0.01f,                                                                                                                      \
+                  .duration = 10.0f}, /* 12 逐频单音：Hz、Nm，每频点持续时间及间隔为 s */                                                                      \
+        .sweep = {.start_freq = 1.0f, .freq_step = 2.0f, .num_freqs = 8, .amplitude = 0.01f, .duration = 2.0f, .interval = 0.5f},                              \
+    }
+
+/* app 层下 pitch 机构控制：
+ *   上升/下降速度环增益 (Nm/(rad/s))、直立时固定偏置 (Nm) */
+/* 直立偏置的施加判据：**只看编码器关节角**（不用含 IMU 的世界系角），
+ * 下 pitch 进入 pitchdown_position_max 的这个窗口内就叠加 GIMBAL_PITCHDOWN_TORQUE_BIAS。 */
+#define GIMBAL_PITCHDOWN_BIAS_BAND DEG_TO_RAD(5) // 判"到顶"的编码器窗口 (rad)
+#define GIMBAL_PITCHDOWN_VEL_KV 1.5f             // 速度环增益（立起中 v_ref=+SLEW，驱动位置增大）
+#define GIMBAL_PITCHDOWN_TORQUE_BIAS 2.0f        // 直立时叠加，补偿重力前馈残差
+/* 姿态过渡角速度 (rad/s)：下 pitch 的速度环给定；上 pitch 位置设定的限速与前馈 */
+#define GIMBAL_POSTURE_SLEW_RATE 2.0f
+
 /*============================================
  *              云台姿态过渡 / app 层附加力矩
  *============================================*/
 /* 到位判据：下 pitch 距端点的距离 (rad)。立起端紧一点，倒下端松一点
- * （倒下由速度环驱动、到点后只剩重力前馈，实际常停在 min 上方）。 */
+ * （倒下由速度环驱动，到位后卸力）。 */
 #define GIMBAL_POSTURE_STAND_EPS DEG_TO_RAD(5)
 #define GIMBAL_POSTURE_LYE_EPS DEG_TO_RAD(5)
 
@@ -216,16 +270,6 @@
 #if ((VOFA_GIMBAL_AXIS != 0) + GIMBAL_IMU_VOFA_ENABLE + VOFA_SHOOT_DIAG) > 1
 #error "VOFA: axis, IMU and shoot diagnostics require exclusive access"
 #endif
-
-/*============================================
- *              调试 / 标定
- *============================================*/
-/* 各轴输出力矩硬上限 (Nm)：下发前夹到 ±本值，防止误改参数时某轴突然出力。
- * ⚠ 某轴要调试/整定前必须先放开它的上限，否则轴控算出来的力矩会被夹成 0（yaw 就踩过）。
- * 取 DM 扭矩量程，整定完再按需收紧。 */
-#define GIMBAL_PITCHDOWN_TORQUE_MAX 10.0f
-#define GIMBAL_PITCHUP_TORQUE_MAX 10.0f
-#define GIMBAL_YAW_TORQUE_MAX 10.0f
 
 /*============================================
  *              底盘（app_cmd 下发）

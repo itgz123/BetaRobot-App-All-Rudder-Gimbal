@@ -10,7 +10,7 @@
 #include "app_cfg.h"
 #include "app.h"
 #include "app_cmd_gimbal.h" // gimbal2cmd / cmd2gimbal 队列句柄与数据结构
-#include "app_parameter.h"  // 整定参数（电机 CAN/ID、三轴控制核/轴控、姿态过渡）
+#include "app_parameter.h"  // 整定参数（电机 CAN/ID、双轴轴控、姿态过渡）
 #include "robot_def.h"      // 机械常数（限位/零位/减速比/IMU 安装偏置）
 // drv / drvlib
 #include "drv_bmi088.h"
@@ -18,6 +18,7 @@
 #include "drv_vofa.h"                  // JustFloat 遥测（模块写通道，app 末尾统一 VofaSend）
 #include "drvlib_bmi088_kalman_eskf.h" // BMI088 通信 + 预处理 + 四元数 ESKF（控制用）
 #include "lib_axis_pid_lite.h"
+#include "lib_axis_lqr_lite.h"
 #include "gimbal_posture.h"
 #include <math.h>
 #include "lib_motor.h"
@@ -30,12 +31,11 @@
 #include <stdbool.h>
 
 /*============================================
- *              实例（9 电机 + 1 IMU）
+ *              实例（3 电机 + 2 轴控 + 1 IMU）
  *============================================*/
-/* 每轴 3 个实例，从上到下：协议驱动 → 反馈后处理 → 轴控（算力矩）。 */
+/* 下 Pitch 只使用电机驱动与反馈处理，起落机构不创建轴控实例。 */
 DRV_DMMOTOR_INSTANCE_DEF(pitchdown_motor); // 下 pitch：DM 电机驱动
 LIB_MOTOR_INSTANCE_DEF(pitchdown_ctrl);    // 下 pitch：反馈后处理（多圈/方向/低通）
-static AxisPidLiteInstance pitchdown_axis; // 下 pitch：轴控
 
 DRV_DMMOTOR_INSTANCE_DEF(pitchup_motor); // 上 pitch：DM 电机驱动
 LIB_MOTOR_INSTANCE_DEF(pitchup_ctrl);    // 上 pitch：反馈后处理
@@ -100,35 +100,28 @@ static float gimbal_pitchup_world_pitch_vel = 0.0f;
 
 /* ---- 状态机 / 三轴给定 ---- */
 static gimbal_state_e gimbal_state = GIMBAL_STATE_DISABLE_e;
-static AxisLiteRef_s gimbal_pitchdown_ref;
 static AxisLiteRef_s gimbal_pitchup_ref;
 static AxisLiteRef_s gimbal_yaw_ref;
 
 /* 上次周期重发使能的时刻 (ms) */
 static uint64_t gimbal_enable_last_ms = 0;
+/* 可以有多个 FEEDBACK_CHECK，但只允许一个轴主动激励，避免同时运动且 VOFA 只记录其中一轴。 */
+static_assert(GIMBAL_TEST_UP + GIMBAL_TEST_YAW <= 1, "Select one excitation axis; use FEEDBACK_CHECK for zero torque on the other axis");
+static_assert(AXIS_LITE_STAGE_VALID(PITCHUP_AXIS_STAGE) && AXIS_LITE_STAGE_VALID(YAW_AXIS_STAGE), "Invalid axis stage");
 
-/* 三轴力矩设定值 (Nm)：轴控输出 + app 层附加项（控制坐标系：下 pitch 以"位置增大"为正）。 */
+/* 三轴力矩设定值 (Nm)：上 Pitch、Yaw 来自轴控，下 Pitch 由 app 合成。 */
 static float pitchdown_motor_setref = 0.0f;
 static float pitchup_motor_setref = 0.0f;
 static float yaw_motor_setref = 0.0f;
 
-/* 下 pitch 力矩分项（控制系：位置增大=抬头为正），调参看这几项 */
-static float gimbal_pitchdown_ff = 0.0f;              // 重力前馈（app 层：幅值·cos(连杆世界系角)）
-static float gimbal_pitchdown_link_angle = 0.0f;      // 下 pitch 连杆的世界系角 (rad，含基座 pitch)
-static float gimbal_pitchdown_link_angle_rate = 0.0f; // 下 pitch 连杆的世界系角速度 (rad/s)
-static float gimbal_pitchdown_link_scale = 1.0f;      // 关节角 → 连杆世界角的斜率 (rad/rad)
-static float gimbal_pitchup_ff = 0.0f;                // 上 pitch 重力前馈 = 幅值·cos(末端连杆世界系 pitch)
-static float gimbal_pitchdown_v_ref = 0.0f;           // 速度环给定 (rad/s)
-static float gimbal_pitchdown_vel_term = 0.0f;        // 速度环输出 = KV·(v_ref − speed)
-static float gimbal_pitchdown_bias_term = 0.0f;       // 直立偏置 + 上→下耦合
+static float gimbal_pitchup_ff = 0.0f; // 上 Pitch 重力前馈 (Nm)
 
 /* 实际下发到 DM 的三轴力矩 (Nm；下 pitch 与 setref 相同，输出方向 NORMAL) */
 static float gimbal_pitchdown_out = 0.0f;
 static float gimbal_pitchup_out = 0.0f;
 static float gimbal_yaw_out = 0.0f;
 
-/* 姿态过渡用位置设定值（下 pitch：相对倒下端行程；上 pitch：相对基座角 p，rad）与状态边沿检测 */
-static float pitchdown_posture_ref = 0.0f;
+/* 上 Pitch 姿态过渡用的相对基座角 (rad) 与状态边沿检测 */
 static float pitchup_posture_ref = 0.0f;
 static gimbal_state_e gimbal_state_last = GIMBAL_STATE_DISABLE_e;
 
@@ -148,10 +141,93 @@ static inline float GimbalSlewStep(float *cur, float target, float max_delta)
 
 /* DM 掉线恢复：通信丢失后电机会自行退出 MIT 模式；drv 层不持有使能状态
  * （不知道该不该重发），由 app 在 daemon 离线回调里重发使能。 */
-static void GimbalDMMotorReenable(void *owner)
+static void GimbalDMMotorSetMode(void *owner)
 {
     DrvDMMotorSendCmd((DrvDMMotor_s *)owner, DRV_DM_CMD_MOTOR_MODE);
 }
+
+/* 三轴均须有新鲜且已使能的 DM 反馈。raw_speed_limit 是各轴原始电机速度上限 (rad/s)。 */
+static bool MotorReady(const DrvDMMotorData_s *motor, uint64_t now_us, float raw_speed_limit)
+{
+    return motor->error == DRV_DM_STATE_ENABLED && motor->timestamp_us && now_us >= motor->timestamp_us &&
+           now_us - motor->timestamp_us < GIMBAL_TEST_MAX_AGE_US && fabsf(motor->speed) < raw_speed_limit && isfinite(motor->position) &&
+           isfinite(motor->torque);
+}
+
+/* Yaw 实验要求下 Pitch 到顶；上 Pitch 实验检查编码器关节行程。 */
+static bool TestGeometryValid(void)
+{
+    if (GIMBAL_TEST_YAW)
+        return gimbal_pitchdown_pos >= pitchdown_position_max - GIMBAL_POSTURE_STAND_EPS;
+    return gimbal_pitchup_pos > PITCH_POS_LIMIT_MIN + PITCHUP_TEST_MARGIN && gimbal_pitchup_pos < PITCH_POS_LIMIT_MAX - PITCHUP_TEST_MARGIN;
+}
+
+/* 仅在 GIMBAL_EXCITATION_AXIS 非零时调用。观测轴另由 GIMBAL_LOG_AXIS 决定。 */
+static AxisPidLiteInstance *TestAxis(void)
+{
+    return GIMBAL_TEST_UP ? &pitchup_axis : &yaw_axis;
+}
+
+/* 上 Pitch、Yaw 先按 PID 初始化。15～17 可把被测轴的反馈回调换成 LQR/LQI，不另建轨迹或力矩输出路径。
+ * 回调持有 lqr 指针，实例必须比初始化函数活得久；design_dt 要和离线设计 K 的周期一致。 */
+static bool InitTestController(void)
+{
+    const bool use_lqr = GIMBAL_TEST_UP ? PITCHUP_TEST_USE_LQR : YAW_TEST_USE_LQR;
+    if (!GIMBAL_EXCITATION_AXIS || !use_lqr)
+        return true;
+    AxisPidLiteInstance *selected = TestAxis();
+    const AxisLiteStage_e stage = selected->stages.stage;
+    static AxisLqrLiteInstance lqr;
+    AxisLqrLiteConfig_s config = GIMBAL_TEST_UP ? (AxisLqrLiteConfig_s)PITCHUP_TEST_LQR : (AxisLqrLiteConfig_s)YAW_TEST_LQR;
+    config.wrap_range = selected->stages.wrap_range;
+    return stage >= AXIS_LITE_STAGE_POSITION_TUNE && config.gain[0] > 0.0f && config.gain[1] > 0.0f && AxisLqrLiteBind(&lqr, &config, &selected->axis);
+}
+
+#if VOFA_GIMBAL_AXIS
+/* I0 由 VOFA 驱动写时间戳。I1～3 是当前反馈，即使失能也会更新；I4～14 是本拍控制量。
+ * 实验 I19 用 24 位整数存入 float：[23:20]=0xB，[19:18]轴号，[17:13]Stage 编号，
+ * [12:10]实验状态(0 空闲/1 等待/2 运行/3 完成/4 中止/5 触限仅重力)，[9:7]机构姿态，[6:5]安全状态，
+ * [4:3]控制模式，[2]饱和，[1]控制样本有效，[0]DM 协议使能。全 NORMAL 仍用旧 0xA1 格式。 */
+static void RecordAxis(const AxisPidLiteInstance *inst, const AxisLiteState_s *state, const DrvDMMotorData_s *raw)
+{
+    static uint32_t sequence;
+    const AxisLiteSample_s *sample = &inst->axis.sample;
+    const uint64_t now = DWT_GetTimeUs();
+    const float age = raw->timestamp_us && now >= raw->timestamp_us ? (float)(now - raw->timestamp_us) : -1.0f;
+    uint32_t flags = 0xB00000u | ((uint32_t)GIMBAL_LOG_AXIS << 18) | ((uint32_t)inst->stages.stage << 13) |
+                     ((uint32_t)inst->stages.runtime.experiment.status << 10) | ((uint32_t)gimbal_state << 7) | ((uint32_t)gimbal_safety_state << 5) |
+                     ((uint32_t)sample->mode << 3) | ((uint32_t)sample->saturated << 2) | ((uint32_t)sample->valid << 1) | (raw->error == DRV_DM_STATE_ENABLED);
+    if (!GIMBAL_TEST_ACTIVE)
+        flags = 0xA10000u | ((uint32_t)VOFA_GIMBAL_AXIS << 12) | ((uint32_t)gimbal_state << 8) | ((uint32_t)gimbal_safety_state << 4) |
+                ((uint32_t)sample->mode << 2) | ((uint32_t)sample->saturated << 1) | (uint32_t)sample->valid;
+    /* I1～3 世界角/速度/反馈力矩；I4～6 参考位置/速度/加速度；I7～9 重力/惯量/摩擦。
+     * I10～11 实验为反馈力矩/档号，正常为位置环/速度环输出。I12～14 请求/限幅后命令/激励。
+     * I13 尚未乘电机方向，不是实测力矩。I15～19 原始角/原始速度/CAN 年龄(μs)/帧序号/状态字。 */
+    const float channels[] = {state->position,
+                              state->speed,
+                              state->torque,
+                              sample->ref.position,
+                              sample->ref.speed,
+                              sample->ref.acceleration,
+                              inst->params.gravity_ff,
+                              inst->params.inertia_ff,
+                              inst->params.friction_ff,
+                              GIMBAL_TEST_ACTIVE ? sample->feedback : inst->pos_pid.output,
+                              GIMBAL_TEST_ACTIVE ? (float)inst->stages.runtime.level : inst->vel_pid.output,
+                              sample->requested,
+                              sample->applied,
+                              sample->injection,
+                              raw->position,
+                              raw->speed,
+                              age,
+                              (float)sequence,
+                              (float)flags};
+    static_assert(sizeof(channels) / sizeof(channels[0]) == VOFA_CHANNELS);
+    for (uint8_t index = 0; index < VOFA_CHANNELS; ++index)
+        VofaSetChannel((uint8_t)(index + 1u), channels[index]);
+    sequence = (sequence + 1u) & 0xffffffu;
+}
+#endif
 
 void AppGimbalInit(void)
 {
@@ -200,16 +276,14 @@ void AppGimbalInit(void)
     BSP_ASSERT_APP_CALL(DrvDMMotorConfig(&yaw_motor, &yaw_motor_cfg));
 
     /* ---- 2. 三轴控制核（lib_motor）：开环透传，只做反馈后处理 ----
-     * 力矩由 axis 算出，控制核只负责 多圈累加 / 方向 / 速度低通。
+     * 力矩由轴控或机构逻辑算出，控制核只负责多圈累加、方向和速度低通。
      *   pitchdown：单圈绝对位置 + 偏置到"倒下端 = 0"，WRAP 折回（行程 < π，
      *              切点落在机械行程外），与开机姿态 / 是否跨过 ±π 无关
      *   pitchup  ：连续位置（原始读数 1.18~2.74，不跨 ±π）
      *   yaw      ：WRAP ±π、span = 0（单圈绝对位置，不做多圈累加，避免累计误差） */
     LibMotor_Config_s pitchdown_ctrl_cfg = {
         .loop_type = LIB_MOTOR_LOOP_OPEN,
-        /* 输出方向 NORMAL：正力矩 = 关节位置增大（倒下→直立方向），与老代码同构。
-         * 本车与老车不同的只有"重力模型符号"：轴控按 +gravity·cos(pos) 算，
-         * 本车这个方向是往下压的，所以 PITCHDOWN_AXIS_GRAVITY 取负（见 app_parameter.h）。 */
+        /* 输出方向 NORMAL：正力矩 = 关节位置增大（倒下→直立方向）。 */
         .motor_direction = LIB_MOTOR_DIRECTION_NORMAL,    // 输出方向
         .feedback_direction = LIB_MOTOR_DIRECTION_NORMAL, // 反馈方向
         /* 下 pitch 跨 ±π：坐标 = wrap(raw - 倒下端点读数 pitchdown_encoder_lye)，
@@ -222,9 +296,9 @@ void AppGimbalInit(void)
         .position_span = 2.0f * GIMBAL_DM_POS_MAX,
         .position_offset = -pitchdown_encoder_lye,
         .lpf_enable = LIB_MOTOR_LPF_ENABLE,
-        .lpf_rc = GIMBAL_CTRL_LPF_RC,
+        .lpf_rc = PITCHDOWN_CTRL_LPF_RC,
         .current_lpf_rc = 0.0f,
-        .speed_ma_enable = GIMBAL_CTRL_SPEED_MA_ENABLE,
+        .speed_ma_enable = PITCHDOWN_CTRL_SPEED_MA_ENABLE,
         .dt_max = GIMBAL_CTRL_DT_MAX_S,
         .vofa_enable = 0,
     };
@@ -232,6 +306,10 @@ void AppGimbalInit(void)
     /* ⚠ 不能直接继承下 pitch 的 WRAP/偏置：上 pitch 的原始读数 1.18~2.74 不跨 ±π，
      * 仍用连续位置、offset = 0，否则 gimbal_pitchup_pos 会整体错位。 */
     LibMotor_Config_s pitchup_ctrl_cfg = pitchdown_ctrl_cfg;
+    /* 判向只改输出符号，避免同时翻转位置/速度反馈，破坏已标定的上、下 Pitch 角度关系。 */
+    pitchup_ctrl_cfg.motor_direction = PITCHUP_TORQUE_DIRECTION;
+    pitchup_ctrl_cfg.lpf_rc = PITCHUP_CTRL_LPF_RC;
+    pitchup_ctrl_cfg.speed_ma_enable = PITCHUP_CTRL_SPEED_MA_ENABLE;
     pitchup_ctrl_cfg.position_mode = LIB_MOTOR_POS_CONTINUOUS;
     pitchup_ctrl_cfg.position_offset = 0.0f;
 
@@ -248,9 +326,9 @@ void AppGimbalInit(void)
         .position_span = 0.0f, // 单圈绝对位置即 wrap 角，不做多圈累加
         .position_offset = 0.0f,
         .lpf_enable = LIB_MOTOR_LPF_ENABLE,
-        .lpf_rc = GIMBAL_CTRL_LPF_RC,
+        .lpf_rc = YAW_CTRL_LPF_RC,
         .current_lpf_rc = 0.0f,
-        .speed_ma_enable = GIMBAL_CTRL_SPEED_MA_ENABLE,
+        .speed_ma_enable = YAW_CTRL_SPEED_MA_ENABLE,
         .dt_max = GIMBAL_CTRL_DT_MAX_S,
         .vofa_enable = 0,
     };
@@ -269,55 +347,48 @@ void AppGimbalInit(void)
     /* ---- 3. DM 协议使能 + 掉线重使能 ----
      * drv 层不持有使能状态，策略归 app：先发一次，掉线由 daemon 回调重发。
      * （STM 先上电、电机后上电时，电机没有反馈 → 判离线 → 回调重发，自然覆盖） */
-    DrvDMMotorSendCmd(&pitchdown_motor, DRV_DM_CMD_MOTOR_MODE);
-    DrvDMMotorSendCmd(&pitchup_motor, DRV_DM_CMD_MOTOR_MODE);
-    DrvDMMotorSendCmd(&yaw_motor, DRV_DM_CMD_MOTOR_MODE);
+    GimbalDMMotorSetMode(&pitchdown_motor);
+    GimbalDMMotorSetMode(&pitchup_motor);
+    GimbalDMMotorSetMode(&yaw_motor);
 
     Daemon_Config_s pitchdown_daemon_cfg = {
         .reload_count = GIMBAL_DM_DAEMON_RELOAD_MS,
         .fault_action = DAEMON_FAULT_NONE,
-        .callback = GimbalDMMotorReenable,
+        .callback = GimbalDMMotorSetMode,
         .owner_id = &pitchdown_motor,
     };
     Daemon_Config_s pitchup_daemon_cfg = {
         .reload_count = GIMBAL_DM_DAEMON_RELOAD_MS,
         .fault_action = DAEMON_FAULT_NONE,
-        .callback = GimbalDMMotorReenable,
+        .callback = GimbalDMMotorSetMode,
         .owner_id = &pitchup_motor,
     };
     Daemon_Config_s yaw_daemon_cfg = {
         .reload_count = GIMBAL_DM_DAEMON_RELOAD_MS,
         .fault_action = DAEMON_FAULT_NONE,
-        .callback = GimbalDMMotorReenable,
+        .callback = GimbalDMMotorSetMode,
         .owner_id = &yaw_motor,
     };
     DaemonConfig(pitchdown_motor.daemon, &pitchdown_daemon_cfg);
     DaemonConfig(pitchup_motor.daemon, &pitchup_daemon_cfg);
     DaemonConfig(yaw_motor.daemon, &yaw_daemon_cfg);
 
-    /* ---- 4. 三轴轴控（axis_pid_lite）----
-     * 阶段由 XXX_AXIS_STAGE 决定：pitchdown FIXED_TORQUE（app 层速度环），
-     * pitchup TUNE（正弦激励整定 PID），yaw FIXED_TORQUE（零力矩）。
+    /* ---- 4. 上 Pitch 和 Yaw 轴控（axis_pid_lite）----
+     * stage 选任务，experiment 设激励和保护，bootstrap 是辨识期临时增益，params 是各轴模型。
      * 重力模型角 = state.position = 世界系连杆角，所以前馈里不用再补基座姿态。 */
-    AxisPidLite_Init_Config_s pitchup_axis_cfg = {
+    static const AxisPidLite_Init_Config_s pitchup_axis_cfg = {
         .stage = PITCHUP_AXIS_STAGE,
-        .delay_ms = GIMBAL_AXIS_DELAY_MS,
-        /* 轴控 VOFA：块起始通道见 app_parameter.h 的 PITCH_VOFA_*（基块 12 + 位置环 6 + 速度环 6） */
-        .vofa_enable = PITCH_VOFA_ENABLE,
-        .vofa_base_ch = PITCH_VOFA_BASE_CH,
-        .vofa_pos_pid_base_ch = PITCH_VOFA_POS_BASE_CH,
-        .vofa_vel_pid_base_ch = PITCH_VOFA_VEL_BASE_CH,
-        /* TUNE 阶段的正弦激励（位置/速度/加速度参考都由它生成） */
-        .sine_params =
-            {
-                .freq = PITCHUP_TUNE_FREQ_HZ,
-                .amplitude = PITCHUP_TUNE_AMP_RAD,
-            },
-
+        .notch = PITCHUP_NOTCH,
+        .bootstrap = PITCHUP_TEST_BASE_PID,
+        .delay_ms = PITCHUP_AXIS_DELAY_MS,
+        .experiment = PITCHUP_TEST_CONFIG,
         .params =
             {
-                .gear_ratio = GIMBAL_AXIS_GEAR_RATIO,
+                .gear_ratio = PITCHUP_AXIS_GEAR_RATIO,
                 .gravity = PITCHUP_AXIS_GRAVITY,
+                .gravity_offset = PITCHUP_GRAVITY_OFFSET,
+                .torque_bias = PITCHUP_GRAVITY_BIAS,
+                PITCHUP_AXIS_FRICTION,
                 .inertia = PITCHUP_AXIS_INERTIA,
             },
         .pos_pid = {.kp = PITCHUP_POS_KP},
@@ -334,39 +405,19 @@ void AppGimbalInit(void)
     };
     BSP_ASSERT_APP_CALL(AxisPidLiteInit(&pitchup_axis, &pitchup_axis_cfg));
 
-    AxisPidLite_Init_Config_s pitchdown_axis_cfg = {
-        .stage = PITCHDOWN_AXIS_STAGE, // 老代码下 pitch 一直用这个阶段
-        .delay_ms = GIMBAL_AXIS_DELAY_MS,
-        .vofa_enable = 0,
+    static const AxisPidLite_Init_Config_s yaw_axis_cfg = {
+        .stage = YAW_AXIS_STAGE,
+        .notch = YAW_NOTCH,
+        .bootstrap = YAW_TEST_BASE_PID,
+        .delay_ms = YAW_AXIS_DELAY_MS,
+        .experiment = YAW_TEST_CONFIG,
         .params =
             {
-                .gear_ratio = GIMBAL_AXIS_GEAR_RATIO,
-                .gravity = PITCHDOWN_AXIS_GRAVITY,
-                .inertia = PITCHDOWN_AXIS_INERTIA,
-            },
-        .pos_pid = {.kp = 2.0f}, // FIXED_TORQUE 下不参与闭环，占位
-        .vel_pid = {.kp = 2.0f},
-        .dt_max = GIMBAL_CTRL_DT_MAX_S,
-    };
-    BSP_ASSERT_APP_CALL(AxisPidLiteInit(&pitchdown_axis, &pitchdown_axis_cfg));
-
-    AxisPidLite_Init_Config_s yaw_axis_cfg = {
-        .stage = YAW_AXIS_STAGE, // TODO 闭环时改 AXIS_LITE_STAGE_NORMAL
-        .delay_ms = GIMBAL_AXIS_DELAY_MS,
-        .vofa_enable = YAW_VOFA_ENABLE,
-        .vofa_base_ch = YAW_VOFA_BASE_CH,
-        .vofa_pos_pid_base_ch = YAW_VOFA_POS_BASE_CH,
-        .vofa_vel_pid_base_ch = YAW_VOFA_VEL_BASE_CH,
-        /* TUNE 阶段的正弦激励（位置/速度/加速度参考都由它生成） */
-        .sine_params =
-            {
-                .freq = YAW_TUNE_FREQ_HZ,
-                .amplitude = YAW_TUNE_AMP_RAD,
-            },
-        .params =
-            {
-                .gear_ratio = GIMBAL_AXIS_GEAR_RATIO,
+                .gear_ratio = YAW_AXIS_GEAR_RATIO,
                 .gravity = YAW_AXIS_GRAVITY,
+                .gravity_offset = YAW_GRAVITY_OFFSET,
+                .torque_bias = YAW_GRAVITY_BIAS,
+                YAW_AXIS_FRICTION,
                 .inertia = YAW_AXIS_INERTIA,
             },
         .pos_pid = {.kp = YAW_POS_KP},
@@ -382,6 +433,12 @@ void AppGimbalInit(void)
         .dt_max = GIMBAL_CTRL_DT_MAX_S,
     };
     BSP_ASSERT_APP_CALL(AxisPidLiteInit(&yaw_axis, &yaw_axis_cfg));
+    if (!InitTestController())
+    {
+        /* 绑定失败时让被测轴的 Step 拒绝输出，不能悄悄换回 PID 做实验。 */
+        TestAxis()->axis.params = NULL;
+        BSP_ASSERT_APP();
+    }
 
     // ---- 4.5 IMU：BMI088 通信（app 直接 Register/Config，ESKF 只读不碰硬件）----
     BSP_ASSERT_APP_CALL(BMI088Register(&bmi088_imu));
@@ -448,9 +505,9 @@ void AppGimbalRun(float dt, uint64_t time_stamp)
     if ((time_stamp - gimbal_enable_last_ms) >= (uint64_t)GIMBAL_ENABLE_RESEND_MS)
     {
         gimbal_enable_last_ms = time_stamp;
-        DrvDMMotorSendCmd(&pitchdown_motor, DRV_DM_CMD_MOTOR_MODE);
-        DrvDMMotorSendCmd(&pitchup_motor, DRV_DM_CMD_MOTOR_MODE);
-        DrvDMMotorSendCmd(&yaw_motor, DRV_DM_CMD_MOTOR_MODE);
+        GimbalDMMotorSetMode(&pitchdown_motor);
+        GimbalDMMotorSetMode(&pitchup_motor);
+        GimbalDMMotorSetMode(&yaw_motor);
     }
 
     // ---- 1. 接收 cmd 消息（队列每拍取空，非阻塞；队列空时保留上一拍数据）----
@@ -540,13 +597,6 @@ void AppGimbalRun(float dt, uint64_t time_stamp)
     gimbal_pitchup_world_pitch = gimbal_base_pitch - gimbal_pitchup_pos;
     gimbal_pitchup_world_pitch_vel = gimbal_base_pitch_rate - (float)(pitchup_ctrl.data.speed - pitchdown_ctrl.data.speed);
 
-    /* 下 pitch 连杆的世界系角/角速度（下 pitch 的重力模型角与闭环位置反馈都用它）：
-     *   关节位置线性映射到连杆相对基座角（34.053° @ min ↔ 73.731° @ max），再扣基座 pitch */
-    gimbal_pitchdown_link_scale = (pitchdown_link_angle_max - pitchdown_link_angle_min) / (pitchdown_position_max - pitchdown_position_min);
-    const float pitchdown_link_rel = pitchdown_link_angle_min + (gimbal_pitchdown_pos - pitchdown_position_min) * gimbal_pitchdown_link_scale;
-    gimbal_pitchdown_link_angle = pitchdown_link_rel - gimbal_base_pitch;
-    gimbal_pitchdown_link_angle_rate = gimbal_pitchdown_link_scale * pitchdown_ctrl.data.speed - gimbal_base_pitch_rate;
-
     /* 回传 cmd 仍用 cmd 的约定（pitch_x 向上为正、0 = 世界水平），故取反 */
     const float pitch_up_cmd = -gimbal_pitchup_world_pitch;
     const float pitch_vel_up_cmd = -gimbal_pitchup_world_pitch_vel;
@@ -555,11 +605,6 @@ void AppGimbalRun(float dt, uint64_t time_stamp)
      * pitch 用 lib_motor 处理后的关节量；yaw 用**基座**世界系量（编码器给的是相对底盘角，
      * 底盘自转/被推动时不是真实指向，控世界系航向必须用世界系反馈）。 */
     /* 两轴都用**世界系位置**：重力前馈的 cos 和闭环位置反馈都是它（含基座姿态/串联补偿） */
-    const AxisLiteState_s pitchdown_state = {
-        .position = gimbal_pitchdown_link_angle,   // 下连杆世界系角（向上为正）
-        .speed = gimbal_pitchdown_link_angle_rate, // 世界系角速度
-        .torque = pitchdown_ctrl.data.current,
-    };
     const AxisLiteState_s pitchup_state = {
         .position = pitch_up_cmd,  // 末端连杆世界系 pitch（向上为正）
         .speed = pitch_vel_up_cmd, // 世界系 pitch 角速度
@@ -574,14 +619,21 @@ void AppGimbalRun(float dt, uint64_t time_stamp)
     // ---- 6. 状态机：cmd 模式（目标姿态）+ 下 pitch 位置（实际姿态） ----
     if (!pitchdown_fb.timestamp_us || !pitchup_fb.timestamp_us || !yaw_fb.timestamp_us || !DaemonIsOnline(pitchdown_motor.daemon) ||
         !DaemonIsOnline(pitchup_motor.daemon) || !DaemonIsOnline(yaw_motor.daemon) || !isfinite(pitchup_state.position) || !isfinite(pitchup_state.speed) ||
-        !isfinite(pitchdown_state.position) || !isfinite(pitchdown_state.speed) || !isfinite(yaw_state.position) || !isfinite(yaw_state.speed) ||
+        !isfinite(gimbal_pitchdown_pos) || !isfinite(pitchdown_ctrl.data.speed) || !isfinite(yaw_state.position) || !isfinite(yaw_state.speed) ||
         !isfinite(gimbal_yaw_rel) || !isfinite(yaw_ctrl.data.speed))
         gimbal_safety_state = GIMBAL_SAFETY_STATE_FEEDBACK_INVALID;
+    if (GIMBAL_TEST_ACTIVE)
+    {
+        const uint64_t now_us = DWT_GetTimeUs();
+        if (!MotorReady(&pitchup_data, now_us, PITCHUP_TEST_RAW_SPEED_LIMIT) || !MotorReady(&yaw_data, now_us, YAW_TEST_RAW_SPEED_LIMIT) ||
+            !MotorReady(&pitchdown_data, now_us, PITCHDOWN_RAW_SPEED_LIMIT))
+            gimbal_safety_state = GIMBAL_SAFETY_STATE_FEEDBACK_INVALID;
+    }
     if (gimbal_safety_state != GIMBAL_SAFETY_STATE_NORMAL)
         gimbal_cmd2gimbal_data = (cmd2gimbal_data_t){0};
     gimbal_state = GimbalPostureUpdate(&posture, gimbal_cmd2gimbal_data.mode, gimbal_pitchdown_pos, gimbal_yaw_rel);
 
-    /* 失能之外三轴都参与闭环 */
+    /* 这里只决定是否运行轴控，不控制 DM 协议使能。是否闭环取决于各轴 Stage。 */
     const uint8_t pitch_on = (GIMBAL_STATE_DISABLE_e != gimbal_state) ? 1u : 0u;
     const uint8_t yaw_on = (GIMBAL_STATE_DISABLE_e != gimbal_state) ? 1u : 0u;
 
@@ -590,23 +642,34 @@ void AppGimbalRun(float dt, uint64_t time_stamp)
     {
         if (gimbal_state == GIMBAL_STATE_DISABLE_e)
         {
+            /* 失能边沿清 PID、陷波和计时；再次使能时除 01、02 外立即补重力，定时实验重新等待。 */
             AxisPidLiteResetFeedback(&pitchup_axis);
             AxisPidLiteResetFeedback(&yaw_axis);
         }
-        pitchdown_posture_ref = gimbal_pitchdown_pos;
         pitchup_posture_ref = gimbal_pitchup_pos;
         gimbal_state_last = gimbal_state;
     }
 
     pitchup_motor_setref = 0.0f;
-    pitchdown_motor_setref = 0.0f;
+    pitchdown_motor_setref = GimbalPitchdownTorque(gimbal_state, posture.fall_permitted, gimbal_pitchdown_pos, pitchdown_ctrl.data.speed,
+                                                  gimbal_base_pitch, gimbal_base_pitch_rate);
     yaw_motor_setref = 0.0f;
 
-    // ---- 7. 三轴给定 ----
-    if (pitch_on)
+    // ---- 7. 上 Pitch 和 Yaw 给定 ----
+    /* 调试：01 给零，02 仅发脉冲；其余阶段使能即补重力，混用时 NORMAL 收到 NULL 只补重力。
+     * 上 Pitch 触限只停运动，不撤重力；Yaw 不满足直立条件仍中止。 */
+    if (GIMBAL_TEST_ACTIVE && pitch_on)
+    {
+        if (GIMBAL_TEST_UP && !TestGeometryValid())
+            AxisStageLimitMotion(&pitchup_axis.stages, &pitchup_axis.axis);
+        else if (GIMBAL_TEST_YAW && !TestGeometryValid())
+            AxisStageAbort(&yaw_axis.stages, &yaw_axis.axis);
+        pitchup_motor_setref = AxisPidLiteStep(&pitchup_axis, &pitchup_state, NULL, dt_s);
+        yaw_motor_setref = AxisPidLiteStep(&yaw_axis, &yaw_state, NULL, dt_s);
+    }
+    else if (pitch_on)
     {
         const float slew_max = GIMBAL_POSTURE_SLEW_RATE * dt_s;
-        float pitchdown_step = 0.0f;
         float pitchup_step = 0.0f;
         uint8_t pitchup_use_cmd = 0;
 
@@ -614,20 +677,17 @@ void AppGimbalRun(float dt, uint64_t time_stamp)
         {
         case GIMBAL_STATE_RISING_e:
         case GIMBAL_STATE_STAND_e:
-            pitchdown_step = GimbalSlewStep(&pitchdown_posture_ref, pitchdown_position_max, slew_max);
             pitchup_use_cmd = 1;
             break;
 
         case GIMBAL_STATE_FALLING_e:
             if (posture.fall_permitted)
             {
-                pitchdown_step = GimbalSlewStep(&pitchdown_posture_ref, pitchdown_position_min, slew_max);
                 pitchup_step = GimbalSlewStep(&pitchup_posture_ref, 0.0f, slew_max);
             }
             break; // 未对正：ref 保持进入 falling 时的位置
 
         case GIMBAL_STATE_LYING_e:
-            pitchdown_step = GimbalSlewStep(&pitchdown_posture_ref, pitchdown_position_min, slew_max);
             pitchup_step = GimbalSlewStep(&pitchup_posture_ref, 0.0f, slew_max);
             break;
 
@@ -635,53 +695,6 @@ void AppGimbalRun(float dt, uint64_t time_stamp)
         default:
             break;
         }
-
-        // setref-pitchdown：位置/速度给定同样换到世界系（与 state 同口径；FIXED_TORQUE 下不参与闭环）
-        gimbal_pitchdown_ref = (AxisLiteRef_s){
-            .position = pitchdown_link_angle_min + (pitchdown_posture_ref - pitchdown_position_min) * gimbal_pitchdown_link_scale - gimbal_base_pitch,
-            .speed = ((dt_s > 0.0f) ? (gimbal_pitchdown_link_scale * pitchdown_step / dt_s) : 0.0f) - gimbal_base_pitch_rate,
-            .acceleration = 0.0f,
-        };
-        /* 重力前馈由轴控算：模型角就是 state.position = 下连杆世界系角 */
-        gimbal_pitchdown_ff = AxisPidLiteCalculate(&pitchdown_axis, &pitchdown_state, &gimbal_pitchdown_ref);
-        gimbal_pitchdown_v_ref = 0.0f;
-        gimbal_pitchdown_vel_term = 0.0f;
-        gimbal_pitchdown_bias_term = 0.0f;
-
-        if (GIMBAL_STATE_LYING_e == gimbal_state)
-        {
-            /* 已倒下：松劲，靠自重/机械限位停住 */
-            gimbal_pitchdown_ff = 0.0f;
-        }
-        else
-        {
-            /* 速度闭环：只在上升/下降阶段参与（给定 ±SLEW_RATE；falling 未许可时给 0，
-             * 速度环只剩阻尼）。 */
-            if ((GIMBAL_STATE_RISING_e == gimbal_state) || (GIMBAL_STATE_FALLING_e == gimbal_state))
-            {
-                /* 世界系速度给定：姿态斜坡是关节系 SLEW_RATE，换世界系要乘斜率、再扣基座 pitch 速率 */
-                if (GIMBAL_STATE_RISING_e == gimbal_state)
-                {
-                    gimbal_pitchdown_v_ref = GIMBAL_POSTURE_SLEW_RATE * gimbal_pitchdown_link_scale;
-                }
-                else if (posture.fall_permitted)
-                {
-                    gimbal_pitchdown_v_ref = -GIMBAL_POSTURE_SLEW_RATE * gimbal_pitchdown_link_scale;
-                }
-                gimbal_pitchdown_v_ref -= gimbal_base_pitch_rate;
-                gimbal_pitchdown_vel_term = GIMBAL_PITCHDOWN_VEL_KV * (gimbal_pitchdown_v_ref - pitchdown_state.speed);
-            }
-
-            /* 最高点锁定：补偿重力前馈残差。
-             * 判据用**编码器关节角**（gimbal_pitchdown_pos 是否到顶），不看 IMU/世界系角，
-             * 这样基座倾斜不会改变它什么时候加偏置。
-             * ⚠ 倒下中不施加：否则 +偏置会和速度环的往下力矩抵消，云台卡在顶端不动。 */
-            if ((GIMBAL_STATE_FALLING_e != gimbal_state) && (gimbal_pitchdown_pos >= pitchdown_position_max - GIMBAL_PITCHDOWN_BIAS_BAND))
-            {
-                gimbal_pitchdown_bias_term += GIMBAL_PITCHDOWN_TORQUE_BIAS;
-            }
-        }
-        pitchdown_motor_setref = gimbal_pitchdown_ff + gimbal_pitchdown_vel_term + gimbal_pitchdown_bias_term;
 
         // setref-pitchup
         gimbal_pitchup_ref = (AxisLiteRef_s){0};
@@ -715,33 +728,26 @@ void AppGimbalRun(float dt, uint64_t time_stamp)
             gimbal_pitchup_ref.acceleration = 0.0f;
         }
         /* 重力前馈由轴控算：模型角就是 state.position = 末端连杆世界系 pitch */
-        pitchup_motor_setref = AxisPidLiteCalculate(&pitchup_axis, &pitchup_state, &gimbal_pitchup_ref);
-        gimbal_pitchup_ff = pitchup_axis.params.gravity_ff;
-
-        /* 上 pitch 单向耦合：只在最高点锁定且上 pitch 出负力矩时生效（本阶段系数 0） */
-        if ((GIMBAL_STATE_STAND_e == gimbal_state) && (pitchup_motor_setref < 0.0f))
-        {
-            pitchdown_motor_setref += -pitchup_motor_setref * PITCH_UP2DOWN_KP;
-        }
+        pitchup_motor_setref = AxisPidLiteStep(&pitchup_axis, &pitchup_state, &gimbal_pitchup_ref, dt_s);
     }
 
     // setref-yaw：外部设定值来自 cmd（世界系 yaw；过洞限位已在 cmd 用 IMU + yaw 编码器夹好）
-    if (yaw_on)
+    if (!GIMBAL_TEST_ACTIVE && yaw_on)
     {
         gimbal_yaw_ref = (AxisLiteRef_s){
             .position = gimbal_cmd2gimbal_data.yaw_x,
             .speed = gimbal_cmd2gimbal_data.yaw_v,
             .acceleration = gimbal_cmd2gimbal_data.yaw_a,
         };
-        yaw_motor_setref = AxisPidLiteCalculate(&yaw_axis, &yaw_state, &gimbal_yaw_ref);
+        yaw_motor_setref = AxisPidLiteStep(&yaw_axis, &yaw_state, &gimbal_yaw_ref, dt_s);
     }
 
     // ---- 8. 下发：经 lib_motor 方向修正后写 DM 电机 ----
-    /* 按轴力矩硬上限（要调哪个轴就先在 app_parameter.h 放开它的上限）。 */
-    pitchdown_motor_setref = Lib_Math_Clamp(pitchdown_motor_setref, -GIMBAL_PITCHDOWN_TORQUE_MAX, GIMBAL_PITCHDOWN_TORQUE_MAX);
+    /* 下 Pitch 已在机构控制中限幅；上 Pitch、Yaw 由轴控处理限幅和抗饱和。 */
     const float pitchup_limit = fminf(GIMBAL_PITCHUP_TORQUE_MAX, GIMBAL_DM_T_RANGE);
     const float yaw_limit = fminf(GIMBAL_YAW_TORQUE_MAX, GIMBAL_DM_T_RANGE);
     pitchup_motor_setref = AxisPidLiteLimitTorque(&pitchup_axis, pitchup_motor_setref, pitchup_limit, PITCHUP_VEL_KAW);
+    gimbal_pitchup_ff = pitchup_axis.params.gravity_ff;
     yaw_motor_setref = AxisPidLiteLimitTorque(&yaw_axis, yaw_motor_setref, yaw_limit, YAW_VEL_KAW);
 
     gimbal_pitchup_out = LibMotorSetRef(&pitchup_ctrl, pitchup_motor_setref, &pitchup_fb, dt_s);
@@ -779,6 +785,12 @@ void AppGimbalRun(float dt, uint64_t time_stamp)
     xQueueOverwrite(gimbal2cmd_queue_handle, &gimbal_app2cmd_data);
 
     /* ---- 10. VOFA：各模块只写通道，这里统一发帧 ---- */
+#if VOFA_GIMBAL_AXIS
+    if (GIMBAL_LOG_AXIS == 1)
+        RecordAxis(&pitchup_axis, &pitchup_state, &pitchup_data);
+    else
+        RecordAxis(&yaw_axis, &yaw_state, &yaw_data);
+#endif
 #if (VOFA_GIMBAL_AXIS != 0) || GIMBAL_IMU_VOFA_ENABLE
     VofaSend();
 #endif

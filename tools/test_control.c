@@ -9,6 +9,10 @@
 
 static_assert(sizeof(gimbal2chassis_data_t) == 13 && sizeof(chassis2gimbal_data_t) == 13);
 static_assert(sizeof(vision_recv_t) == 48 && sizeof(vision_send_t) == 55);
+/* 01 可同时配置在多轴，18 走正常控制；停用的 04、05 不得占用激励轴。 */
+static_assert(!GIMBAL_STAGE_EXCITES(4) && !GIMBAL_STAGE_EXCITES(5));
+static_assert(!GIMBAL_STAGE_EXCITES(AXIS_LITE_STAGE_FEEDBACK_CHECK) && !GIMBAL_STAGE_EXCITES(AXIS_LITE_STAGE_NORMAL));
+static_assert(GIMBAL_STAGE_EXCITES(AXIS_LITE_STAGE_TORQUE_CHECK) && GIMBAL_STAGE_EXCITES(AXIS_LITE_STAGE_BENCHMARK));
 
 static CmdSnapshot Ready(void)
 {
@@ -51,6 +55,27 @@ static void TestPosture(void)
     assert(GimbalCommandValid(&command, 100) && !GimbalCommandValid(&command, 100 + GIMBAL_CMD_TIMEOUT_MS));
     command.yaw_v = NAN;
     assert(!GimbalCommandValid(&command, 101));
+}
+
+/** @brief 下 Pitch 不依赖轴控：验证实际连杆角补偿、起落方向、到顶偏置、卸力和最终限幅。 */
+static void TestPitchdownTorque(void)
+{
+    const float top = pitchdown_position_max;
+    const float bottom = pitchdown_position_min;
+    const float scale = (pitchdown_link_angle_max - pitchdown_link_angle_min) / (top - bottom);
+    const float base_pitch = 0.15f;
+    const float gravity = GIMBAL_PITCHDOWN_GRAVITY * cosf(pitchdown_link_angle_max - base_pitch);
+    const float velocity = GIMBAL_PITCHDOWN_VEL_KV * GIMBAL_POSTURE_SLEW_RATE * scale;
+    assert(fabsf(GimbalPitchdownTorque(GIMBAL_STATE_RISING_e, false, bottom, 0, pitchdown_link_angle_min, 0.3f) -
+                 (GIMBAL_PITCHDOWN_GRAVITY + velocity)) < 1e-5f);
+    assert(fabsf(GimbalPitchdownTorque(GIMBAL_STATE_STAND_e, false, top, 0, base_pitch, 0) - (gravity + GIMBAL_PITCHDOWN_TORQUE_BIAS)) < 1e-5f);
+    assert(fabsf(GimbalPitchdownTorque(GIMBAL_STATE_FALLING_e, true, top, 0, base_pitch, 0.3f) - (gravity - velocity)) < 1e-5f);
+    assert(fabsf(GimbalPitchdownTorque(GIMBAL_STATE_FALLING_e, false, top, 0, base_pitch, 0) - gravity) < 1e-5f);
+    assert(GimbalPitchdownTorque(GIMBAL_STATE_RISING_e, false, bottom, -20, 0, 0) == GIMBAL_PITCHDOWN_TORQUE_MAX);
+    assert(GimbalPitchdownTorque(GIMBAL_STATE_FALLING_e, true, top, 20, 0, 0) == -GIMBAL_PITCHDOWN_TORQUE_MAX);
+    assert(GimbalPitchdownTorque(GIMBAL_STATE_LYING_e, true, bottom, 0, 0, 0) == 0);
+    assert(GimbalPitchdownTorque(GIMBAL_STATE_DISABLE_e, false, top, 0, 0, 0) == 0);
+    assert(GimbalPitchdownTorque(GIMBAL_STATE_STAND_e, false, top, 0, NAN, 0) == 0);
 }
 
 static void TestHole(void)
@@ -448,6 +473,7 @@ int main(void)
 {
     TestInput();
     TestPosture();
+    TestPitchdownTorque();
     TestHole();
     TestInterlocks();
     TestAuthority();

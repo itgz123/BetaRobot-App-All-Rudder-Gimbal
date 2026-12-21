@@ -54,6 +54,30 @@ gimbal_state_e GimbalPostureUpdate(GimbalPosture *posture, gimbal_mode mode, flo
     return (gimbal_state_e)LibFsmTableCurrent(&posture->fsm);
 }
 
+/** @brief 下 Pitch 只按机构姿态计算重力、起落速度纠偏和到顶偏置，不读取上 Pitch、Yaw 的 Stage 或力矩。 */
+float GimbalPitchdownTorque(gimbal_state_e state, bool fall_permitted, float position, float speed, float base_pitch, float base_pitch_rate)
+{
+    if (state != GIMBAL_STATE_RISING_e && state != GIMBAL_STATE_STAND_e && state != GIMBAL_STATE_FALLING_e)
+        return 0.0f;
+    if (!isfinite(position) || !isfinite(speed) || !isfinite(base_pitch) || !isfinite(base_pitch_rate))
+        return 0.0f;
+
+    const float scale = (pitchdown_link_angle_max - pitchdown_link_angle_min) / (pitchdown_position_max - pitchdown_position_min);
+    const float link_angle = pitchdown_link_angle_min + (position - pitchdown_position_min) * scale - base_pitch;
+    const float gravity = GIMBAL_PITCHDOWN_GRAVITY * Lib_Math_Cos(link_angle);
+    float velocity_torque = 0.0f;
+    if (state == GIMBAL_STATE_RISING_e || state == GIMBAL_STATE_FALLING_e)
+    {
+        const float target_speed = state == GIMBAL_STATE_RISING_e ? GIMBAL_POSTURE_SLEW_RATE : (fall_permitted ? -GIMBAL_POSTURE_SLEW_RATE : 0.0f);
+        const float reference = target_speed * scale - base_pitch_rate;
+        const float measured = speed * scale - base_pitch_rate;
+        velocity_torque = GIMBAL_PITCHDOWN_VEL_KV * (reference - measured);
+    }
+    const bool at_top = position >= pitchdown_position_max - GIMBAL_PITCHDOWN_BIAS_BAND;
+    const float bias = state != GIMBAL_STATE_FALLING_e && at_top ? GIMBAL_PITCHDOWN_TORQUE_BIAS : 0.0f;
+    return Lib_Math_Clamp(gravity + velocity_torque + bias, -GIMBAL_PITCHDOWN_TORQUE_MAX, GIMBAL_PITCHDOWN_TORQUE_MAX);
+}
+
 bool GimbalCommandValid(const cmd2gimbal_data_t *command, uint64_t now_ms)
 {
     return (command->mode == GIMBAL_MODE_STAND || command->mode == GIMBAL_MODE_HOLE) && now_ms >= command->timestamp_ms &&

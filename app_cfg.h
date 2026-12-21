@@ -9,7 +9,7 @@
 #define __APP_CFG_H
 
 /* 锁定 BetaRobot 主仓库版本；未定义或版本不匹配时 BetaRobot_version.h 会 #error */
-#define APP_LOCKED_BETAROBOT_VERSION 20261220213949
+#define APP_LOCKED_BETAROBOT_VERSION 20261221175538
 #include "BetaRobot_version.h"
 
 #include "bsp_map.h"
@@ -54,7 +54,7 @@
 #define LIB_ESKF_USED          // 通用误差状态 KF（ESKF 版 BMI088 模块依赖）
 #define LIB_IMU_PREPROC_USED   // IMU 预处理（标定→安装矩阵/杆臂→质量指标）
 #define LIB_MOTOR_USED         // 三级级联 PID + 反馈后处理（云台三轴控制核）
-#define LIB_AXIS_PID_LITE_USED // 单轴位置+速度串级 PID 关节控制（云台三轴轴控）
+#define LIB_AXIS_PID_LITE_USED // 单轴位置+速度串级 PID 关节控制（上 Pitch 和 Yaw）
 #define LIB_TRAJ_USED
 
 /* ---- 驱动 ---- */
