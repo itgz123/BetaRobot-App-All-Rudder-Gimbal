@@ -9,7 +9,7 @@
 #define __APP_CFG_H
 
 /* 锁定 BetaRobot 主仓库版本；未定义或版本不匹配时 BetaRobot_version.h 会 #error */
-#define APP_LOCKED_BETAROBOT_VERSION 20261221231145
+#define APP_LOCKED_BETAROBOT_VERSION 20261222111746
 #include "BetaRobot_version.h"
 
 #include "bsp_map.h"
