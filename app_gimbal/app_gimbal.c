@@ -298,11 +298,8 @@ void AppGimbalInit(void)
             },
         .notch = PITCHUP_NOTCH,
         .delay_ms = GIMBAL_AXIS_DELAY_MS,
-        /* 轴控 VOFA：块起始通道见 app_parameter.h 的 PITCH_VOFA_*（基块 12 + 位置环 6 + 速度环 6） */
-        .vofa_enable = PITCH_VOFA_ENABLE,
-        .vofa_base_ch = PITCH_VOFA_BASE_CH,
-        .vofa_pos_pid_base_ch = PITCH_VOFA_POS_BASE_CH,
-        .vofa_vel_pid_base_ch = PITCH_VOFA_VEL_BASE_CH,
+        .vofa_enable = VOFA_GIMBAL_AXIS == 1,
+        .vofa_base_ch = GIMBAL_VOFA_BASE_CH,
         .pulse_params = PITCHUP_PULSE,
         .friction_cv_params = PITCHUP_CV,
         .jerk_params = PITCHUP_JERK,
@@ -358,10 +355,8 @@ void AppGimbalInit(void)
             },
         .notch = YAW_NOTCH,
         .delay_ms = GIMBAL_AXIS_DELAY_MS,
-        .vofa_enable = YAW_VOFA_ENABLE,
-        .vofa_base_ch = YAW_VOFA_BASE_CH,
-        .vofa_pos_pid_base_ch = YAW_VOFA_POS_BASE_CH,
-        .vofa_vel_pid_base_ch = YAW_VOFA_VEL_BASE_CH,
+        .vofa_enable = VOFA_GIMBAL_AXIS == 2,
+        .vofa_base_ch = GIMBAL_VOFA_BASE_CH,
         .pulse_params = YAW_PULSE,
         .friction_cv_params = YAW_CV,
         .jerk_params = YAW_JERK,
@@ -456,6 +451,36 @@ void AppGimbalInit(void)
     // ---- 6. 云台状态机：上电先「失能」，等 cmd 第一帧模式再换档 ----
     GimbalPostureInit(&posture);
 }
+
+#if VOFA_GIMBAL_AXIS != 0
+/** @brief 以本拍调用电机发送的时刻为基准，记录传感器数据年龄 (μs)；-1 表示无有效时间戳。 */
+static float GimbalSampleAge(uint64_t command_us, uint64_t sample_us)
+{
+    return sample_us != 0 && sample_us <= command_us ? (float)(command_us - sample_us) : -1.0f;
+}
+
+/** @brief 追加选中轴的硬件观测。序号在每个控制拍递增，不依赖串口是否成功发出。 */
+static void GimbalRecordVofa(const AxisPidLiteInstance *axis, const AxisLiteState_s *state, const DrvDMMotorData_s *motor,
+                             float command, uint64_t command_us, uint64_t gyro_us)
+{
+    static uint32_t sequence;
+    if (gimbal_state == GIMBAL_STATE_DISABLE_e)
+        AxisPidLiteVofaDisabled(axis, state);
+
+    // 单精度整数可精确容纳 24 位；最高位固定为 1，供离线检查错帧，位布局见 lib_axis_lite/README.md。
+    const uint32_t status = axis->ff_mask | ((uint32_t)axis->excitation << 4) | ((uint32_t)axis->loop << 8) |
+                            ((uint32_t)(VOFA_GIMBAL_AXIS - 1) << 11) | ((uint32_t)gimbal_state << 12) | ((uint32_t)gimbal_safety_state << 15) |
+                            ((uint32_t)axis->calc_flag << 17) | ((uint32_t)motor->error << 18) | ((uint32_t)axis->notch.enabled << 22) | (1u << 23);
+    const float values[] = {
+        command, motor->position, motor->speed,
+        GimbalSampleAge(command_us, motor->timestamp_us), GimbalSampleAge(command_us, gyro_us),
+        (float)(command_us & 0xffffffu), (float)(sequence++ & 0xffffffu), (float)status,
+    };
+    static_assert(GIMBAL_VOFA_BASE_CH + AXIS_LITE_VOFA_CHANNELS + sizeof(values) / sizeof(values[0]) - 1u == VOFA_CHANNELS);
+    for (unsigned index = 0; index < sizeof(values) / sizeof(values[0]); ++index)
+        VofaSetChannel((uint8_t)(axis->vofa_base_ch + AXIS_LITE_VOFA_CHANNELS + index), Lib_Math_IsFinite(values[index]) ? values[index] : -999999.0f);
+}
+#endif
 
 void AppGimbalRun(float dt, uint64_t time_stamp)
 {
@@ -707,7 +732,13 @@ void AppGimbalRun(float dt, uint64_t time_stamp)
     DrvDMMotorSetRef(&pitchdown_motor, pitchdown_out);
     DrvDMMotorSetRef(&yaw_motor, yaw_out);
     DrvDMMotorSend(&pitchdown_motor);
+#if VOFA_GIMBAL_AXIS == 1
+    const uint64_t command_us = DWT_GetTimeUs();
+#endif
     DrvDMMotorSend(&pitchup_motor);
+#if VOFA_GIMBAL_AXIS == 2
+    const uint64_t command_us = DWT_GetTimeUs();
+#endif
     DrvDMMotorSend(&yaw_motor);
 
     // ---- 9. 回传云台反馈给 cmd ----
@@ -731,13 +762,9 @@ void AppGimbalRun(float dt, uint64_t time_stamp)
 
     /* ---- 10. VOFA：各模块只写通道，这里统一发帧 ---- */
 #if VOFA_GIMBAL_AXIS == 1
-    VofaSetChannel(13, pitchup_axis.injection_torque);
-    VofaSetChannel(14, pitchup_motor_setref);
-    VofaSetChannel(15, pitchup_out);
+    GimbalRecordVofa(&pitchup_axis, &pitchup_state, &pitchup_data, pitchup_motor_setref, command_us, eskf_data.time_stamp_g);
 #elif VOFA_GIMBAL_AXIS == 2
-    VofaSetChannel(13, yaw_axis.injection_torque);
-    VofaSetChannel(14, yaw_motor_setref);
-    VofaSetChannel(15, yaw_out);
+    GimbalRecordVofa(&yaw_axis, &yaw_state, &yaw_data, yaw_motor_setref, command_us, eskf_data.time_stamp_g);
 #endif
 #if (VOFA_GIMBAL_AXIS != 0) || GIMBAL_IMU_VOFA_ENABLE
     VofaSend();

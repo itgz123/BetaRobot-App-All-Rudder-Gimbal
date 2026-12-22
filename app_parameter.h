@@ -63,37 +63,6 @@
  *              上 Pitch、Yaw 轴控与下 Pitch 起落机构
  *============================================*/
 #include "app_vofa_cfg.h"
-#if VOFA_GIMBAL_AXIS == 0
-#define PITCH_VOFA_ENABLE 0
-#define PITCH_VOFA_BASE_CH 0
-#define PITCH_VOFA_POS_BASE_CH 0
-#define PITCH_VOFA_VEL_BASE_CH 0
-#define YAW_VOFA_ENABLE 0
-#define YAW_VOFA_BASE_CH 0
-#define YAW_VOFA_POS_BASE_CH 0
-#define YAW_VOFA_VEL_BASE_CH 0
-#elif VOFA_GIMBAL_AXIS == 1
-#define PITCH_VOFA_ENABLE 1
-#define PITCH_VOFA_BASE_CH 1
-#define PITCH_VOFA_POS_BASE_CH 13
-#define PITCH_VOFA_VEL_BASE_CH 19
-#define YAW_VOFA_ENABLE 0
-#define YAW_VOFA_BASE_CH 0
-#define YAW_VOFA_POS_BASE_CH 0
-#define YAW_VOFA_VEL_BASE_CH 0
-#elif VOFA_GIMBAL_AXIS == 2
-#define PITCH_VOFA_ENABLE 0
-#define PITCH_VOFA_BASE_CH 0
-#define PITCH_VOFA_POS_BASE_CH 0
-#define PITCH_VOFA_VEL_BASE_CH 0
-#define YAW_VOFA_ENABLE 1
-#define YAW_VOFA_BASE_CH 1
-#define YAW_VOFA_POS_BASE_CH 13
-#define YAW_VOFA_VEL_BASE_CH 19
-#endif
-/* 轴控 BASE 块占 CH1~12；CH13~15 为注入力矩、限幅后命令、驱动下发值，不与 PID 块混用。
- * ESKF 标定同样占 CH1~19，与轴控 VOFA 不能同时开（下方 #error）。 */
-
 /* 上 Pitch 与 Yaw 各自选前馈、激励和闭环。配置表见 lib/lib_axis_lite/README.md。 */
 #define GIMBAL_AXIS_DELAY_MS 5000    // 每次使能后内部激励等待 (ms)，期间按掩码补重力；EXTERNAL 不等
 #define GIMBAL_FREQ_MS 2             // 云台控制周期 (ms)，同时决定力矩陷波的采样频率
@@ -262,7 +231,7 @@
 
 /* 1 = ESKF 写 CH1~CH19 标定数据（传感器系 gyro/acc、温度、生效零偏、四元数），
  *     不自己发帧，由 app 末尾统一 VofaSend；0 = 不写。只用于静止/自热标定，平时保持 0。
- * ⚠ 打开时 VOFA_GIMBAL_AXIS 必须设 0（yaw 轴控基础块也写 CH1~CH12），否则通道冲突。 */
+ * ⚠ 打开时 VOFA_GIMBAL_AXIS 必须设 0，避免与轴辨识帧冲突。 */
 #define GIMBAL_IMU_VOFA_ENABLE 0
 
 #if ((VOFA_GIMBAL_AXIS != 0) + GIMBAL_IMU_VOFA_ENABLE + VOFA_SHOOT_DIAG) > 1
