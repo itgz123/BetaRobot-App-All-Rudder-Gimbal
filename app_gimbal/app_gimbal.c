@@ -40,6 +40,12 @@ DRV_DMMOTOR_INSTANCE_DEF(pitchup_motor); // 上 pitch：DM 电机驱动
 LIB_MOTOR_INSTANCE_DEF(pitchup_ctrl);    // 上 pitch：反馈后处理
 static AxisPidLiteInstance pitchup_axis; // 上 pitch：轴控
 
+/* 五档 JERK 辨识的 load_table_003.csv，按 CH17 原始编码器角查表。
+ * 偏置按当前重力模型扣除后估计，库仑幅值与 PITCHUP_FRICTION_WIDTH = 0.03 rad/s 配套。 */
+static const AxisLiteLoadPoint_s pitchup_load[] = {
+#include "pitchup_load.inc"
+};
+
 DRV_DMMOTOR_INSTANCE_DEF(yaw_motor); // yaw：DM 电机驱动
 LIB_MOTOR_INSTANCE_DEF(yaw_ctrl);    // yaw：反馈后处理
 static AxisPidLiteInstance yaw_axis; // yaw：轴控
@@ -305,19 +311,15 @@ void AppGimbalInit(void)
         .jerk_params = PITCHUP_JERK,
         .chirp_params = PITCHUP_CHIRP,
         .multi_sine_params = PITCHUP_MULTISINE,
-        .sine_sweep_params = PITCHUP_SINE_SWEEP,
-        .sine_params =
-            {
-                .freq = PITCHUP_TUNE_FREQ_HZ,
-                .amplitude = PITCHUP_TUNE_AMP_RAD,
-            },
+        .sine_sweep_params = PITCHUP_AXIS_EXCITATION == AXIS_LITE_EXC_POSITION_SINE_SWEEP ? (SineSweepParam_s)PITCHUP_POSITION_SINE_SWEEP
+                                                                                          : (SineSweepParam_s)PITCHUP_TORQUE_SINE_SWEEP,
+        .sine_params = PITCHUP_SINE,
 
         .params =
             {
                 .gear_ratio = GIMBAL_AXIS_GEAR_RATIO,
                 .gravity = PITCHUP_AXIS_GRAVITY,
                 .gravity_offset = PITCHUP_GRAVITY_OFFSET,
-                .torque_bias = PITCHUP_GRAVITY_BIAS,
                 .inertia = PITCHUP_AXIS_INERTIA,
                 .friction_speed_deadband = PITCHUP_FRICTION_WIDTH,
                 .friction_coulomb_pos = PITCHUP_FRICTION_COULOMB_POS,
@@ -325,6 +327,7 @@ void AppGimbalInit(void)
                 .friction_viscous_pos = PITCHUP_FRICTION_VISCOUS_POS,
                 .friction_viscous_neg = PITCHUP_FRICTION_VISCOUS_NEG,
                 .feedforward_delay_s = PITCHUP_FF_DELAY_S,
+                .load_table = {.points = pitchup_load, .count = sizeof(pitchup_load) / sizeof(pitchup_load[0])},
             },
         .pos_pid = {.kp = PITCHUP_POS_KP},
         .vel_pid =
@@ -362,7 +365,8 @@ void AppGimbalInit(void)
         .jerk_params = YAW_JERK,
         .chirp_params = YAW_CHIRP,
         .multi_sine_params = YAW_MULTISINE,
-        .sine_sweep_params = YAW_SINE_SWEEP,
+        .sine_sweep_params =
+            YAW_AXIS_EXCITATION == AXIS_LITE_EXC_POSITION_SINE_SWEEP ? (SineSweepParam_s)YAW_POSITION_SINE_SWEEP : (SineSweepParam_s)YAW_TORQUE_SINE_SWEEP,
         .sine_params =
             {
                 .freq = YAW_TUNE_FREQ_HZ,
@@ -373,7 +377,6 @@ void AppGimbalInit(void)
                 .gear_ratio = GIMBAL_AXIS_GEAR_RATIO,
                 .gravity = YAW_AXIS_GRAVITY,
                 .gravity_offset = YAW_GRAVITY_OFFSET,
-                .torque_bias = YAW_GRAVITY_BIAS,
                 .inertia = YAW_AXIS_INERTIA,
                 .friction_speed_deadband = YAW_FRICTION_WIDTH,
                 .friction_coulomb_pos = YAW_FRICTION_COULOMB_POS,
@@ -595,6 +598,7 @@ void AppGimbalRun(float dt, uint64_t time_stamp)
         .position = pitch_up_cmd,  // 末端连杆世界系 pitch（向上为正）
         .speed = pitch_vel_up_cmd, // 世界系 pitch 角速度
         .torque = pitchup_ctrl.data.current,
+        .encoder = pitchup_data.position,
     };
     const AxisLiteState_s yaw_state = {
         .position = gimbal_base_yaw,
