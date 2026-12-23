@@ -1,5 +1,4 @@
 #include "app_shoot.h"
-#include "app_cfg.h"
 #include "app.h"
 #include "lib_fault.h"
 #include "shoot_gate.h"

@@ -1,0 +1,3 @@
+[submodule "BetaRobot"]
+	path = BetaRobot
+	url = git@github.com:itgz123/BetaRobot.git

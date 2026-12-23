@@ -92,7 +92,7 @@
  * IMU 相对基座 = 绕基座 z 轴 90° + 绕 pitch 轴（基座 y）18.11°。
  * 三个方向是 **IMU 的 x/y/z 轴在基座系的方向**（lib_imu_preproc 的配置口径，
  * 也就是基座→IMU 矩阵的三行 / IMU→基座矩阵的三列）。
- * 标定来源：标定模式 VOFA（静止 + 绕 yaw 轴旋转），工具见 lib/lib_imu_preproc/tools/。 */
+ * 标定来源：标定模式 VOFA（静止 + 绕 yaw 轴旋转），工具见 BetaRobot/lib/lib_imu_preproc/tools/。 */
 #define GIMBAL_IMU_AXIS_X {0.0f, 1.0f, 0.0f}
 #define GIMBAL_IMU_AXIS_Y {-0.95047f, 0.0f, 0.31083f}
 #define GIMBAL_IMU_AXIS_Z {0.31083f, 0.0f, 0.95047f}

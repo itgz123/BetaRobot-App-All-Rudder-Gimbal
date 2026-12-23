@@ -8,7 +8,6 @@
 
 // app
 #include "app_cmd.h"
-#include "app_cfg.h"
 #include "app.h"
 #include "cmd_control.h"
 #include "cmd_vofa.h"

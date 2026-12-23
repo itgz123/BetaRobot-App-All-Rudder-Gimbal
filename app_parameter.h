@@ -63,7 +63,7 @@
  *              上 Pitch、Yaw 轴控与下 Pitch 起落机构
  *============================================*/
 #include "app_vofa_cfg.h"
-/* 上 Pitch 与 Yaw 各自选前馈、激励和闭环。配置表见 lib/lib_axis_lite/README.md。 */
+/* 上 Pitch 与 Yaw 各自选前馈、激励和闭环。配置表见 BetaRobot/lib/lib_axis_lite/README.md。 */
 #define GIMBAL_AXIS_DELAY_MS 5000    // 每次使能后内部激励等待 (ms)，期间按掩码补重力；EXTERNAL 不等
 #define GIMBAL_FREQ_MS 2             // 云台控制周期 (ms)，同时决定力矩陷波的采样频率
 #define GIMBAL_ENABLE_RESEND_MS 100u // DM 使能命令重发周期 (ms)：电机晚于 STM 上电时也能进 MIT 模式
@@ -244,15 +244,6 @@
 /* IMU 大角度异常：sqrt(pitch² + roll²) > 此角度 (deg)。与底盘 app_parameter.h 同值。 */
 #define IMU_TILT_ABNORMAL_DEG 45.0f
 #define IMU_TILT_ABNORMAL_RAD DEG_TO_RAD(IMU_TILT_ABNORMAL_DEG)
-
-/* 1 = ESKF 写 CH1~CH19 标定数据（传感器系 gyro/acc、温度、生效零偏、四元数），
- *     不自己发帧，由 app 末尾统一 VofaSend；0 = 不写。只用于静止/自热标定，平时保持 0。
- * ⚠ 打开时 VOFA_GIMBAL_AXIS 必须设 0，避免与轴辨识帧冲突。 */
-#define GIMBAL_IMU_VOFA_ENABLE 0
-
-#if ((VOFA_GIMBAL_AXIS != 0) + GIMBAL_IMU_VOFA_ENABLE + VOFA_SHOOT_DIAG) > 1
-#error "VOFA: axis, IMU and shoot diagnostics require exclusive access"
-#endif
 
 /*============================================
  *              调试 / 标定

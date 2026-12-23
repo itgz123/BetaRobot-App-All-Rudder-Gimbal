@@ -7,7 +7,6 @@
 
 // app
 #include "app_gimbal.h"
-#include "app_cfg.h"
 #include "app.h"
 #include "app_cmd_gimbal.h" // gimbal2cmd / cmd2gimbal 队列句柄与数据结构
 #include "app_parameter.h"  // 整定参数（电机 CAN/ID、双轴轴控、姿态过渡）
@@ -60,10 +59,10 @@ BMI088_KALMAN_ESKF_INSTANCE_DEF(bmi088_eskf);
  *              变量
  *============================================*/
 /* PC 端标定结果（写死进固件；换 IMU / 拆装 / 改安装后必须重新标定并重烧）。
- * 整定参数（驱动/噪声/门限/VOFA 开关）在 app_parameter.h 的 IMU 段；
+ * 整定参数（驱动/噪声/门限）在 app_parameter.h 的 IMU 段；
  * 本表是标定结果，留在 app_gimbal.c。
- * 用 lib/lib_imu_preproc/tools/bmi088_calib.py 从 ESKF 标定 VOFA（CH1~CH19）的 CSV 生成：
- *   app_parameter.h: GIMBAL_IMU_VOFA_ENABLE=1（ESKF 自己发 CH1~CH19 标定 VOFA），
+ * 用 BetaRobot/lib/lib_imu_preproc/tools/bmi088_calib.py 从 ESKF 标定 VOFA（CH1~CH19）的 CSV 生成：
+ *   app/app_vofa_cfg.h: 将 VOFA_MODE 设为 VOFA_MODE_IMU（ESKF 写入 CH1~CH19 标定数据），
  *   静止录 90~120s（要标温漂则录 30~60min 自热段、温差 >3℃），跑脚本后粘贴到下面。
  * 本次（2026-12-14）：data/1/vofa+.csv，静止 109s，温度 24.0~26.25℃，参考温度 25.38℃；
  * 温差只有 2.25℃，tempco 仍为 0，只标了陀螺零偏；要长期 yaw 精度需要补温漂。 */

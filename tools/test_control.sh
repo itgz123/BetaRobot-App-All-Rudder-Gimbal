@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-lib=../../lib
+lib=BetaRobot/lib
 flags=(-std=c23 -O2 -Wall -Wextra -Werror -Wshadow -Wconversion -DLIB_MATH_TRIG_LUT_STANDALONE -I. -Iapp -Iapp_cmd -Iapp_gimbal -Iapp_shoot -I"$lib/lib_math")
 sources=(tools/test_control.c app_cmd/cmd_{input,control,reference,vofa}.c app_gimbal/gimbal_posture.c app_shoot/shoot_gate.c)
 flags+=(-I"$lib/lib_control" -I"$lib/lib_fsm_table" -I"$lib/lib_traj" -I"$lib/lib_traj/lib_traj_jerk")
