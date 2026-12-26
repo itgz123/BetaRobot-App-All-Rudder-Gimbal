@@ -43,7 +43,7 @@ set(BETAROBOT_HAL_CONFIG DM_MC02 CACHE STRING "Built-in CubeMX project")
 # 选择顺序：HAL_DIR 非空时优先使用该目录，否则使用 HAL_CONFIG；两者都为空时按板型选取。
 set(BETAROBOT_HAL_DIR "" CACHE PATH "Application CubeMX directory")
 
-# 自定义外设映射目录，须同时提供 bsp_map.c 和 bsp_map.h。留空使用 BetaRobot/bsp/bsp_map/<板型>。
+# 自定义外设映射目录，须同时提供 bsp_map.c 和 bsp_map.h。留空使用 BetaRobot/board_config/<板型>。
 # 改用自定义 CubeMX 不会自动切换映射；外设或引脚有变化时需同步调整映射。
 set(BETAROBOT_BSP_MAP_DIR "" CACHE PATH "Application bsp_map.c/.h directory")
 
