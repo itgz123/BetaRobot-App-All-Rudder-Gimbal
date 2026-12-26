@@ -11,11 +11,11 @@
 #include "app_cmd_gimbal.h" // gimbal2cmd / cmd2gimbal 队列句柄与数据结构
 #include "app_parameter.h"  // 整定参数（电机 CAN/ID、双轴轴控、姿态过渡）
 #include "robot_def.h"      // 机械常数（限位/零位/减速比/IMU 安装偏置）
-// drv / drvlib
+// drv
 #include "drv_bmi088.h"
 #include "drv_dmmotor.h"
 #include "drv_vofa.h"                  // JustFloat 遥测（模块写通道，app 末尾统一 VofaSend）
-#include "drvlib_bmi088_kalman_eskf.h" // BMI088 通信 + 预处理 + 四元数 ESKF（控制用）
+#include "lib_imu_eskf.h"
 #include "lib_axis_pid_lite.h"
 #include "gimbal_posture.h"
 #include <math.h>
@@ -53,7 +53,7 @@ static AxisPidLiteInstance yaw_axis; // yaw：轴控
 BMI088_INSTANCE_DEF(bmi088_imu);
 
 /* IMU：四元数 ESKF（控制用），与上面的 drv 实例共用同一颗 IMU 的样本 */
-BMI088_KALMAN_ESKF_INSTANCE_DEF(bmi088_eskf);
+LIB_IMU_ESKF_INSTANCE_DEF(imu_eskf);
 
 /*============================================
  *              变量
@@ -423,8 +423,7 @@ void AppGimbalInit(void)
      * ESKF 把标定/安装矩阵/姿态一体；bias 冻结 + |ω| 门限是上一轮定位出来的两条
      * 防护，想复现"零偏被带跑"就把 bias_est_disable 改回 0。参数都在
      * app_parameter.h 的 IMU 段。 */
-    BMI088KalmanEskf_Config_s eskf_cfg = {
-        .imu = &bmi088_imu,
+    const LibImuEskfConfig_s eskf_cfg = {
         .preproc =
             {
                 .calib = &s_bmi088_calib_eskf,
@@ -445,10 +444,8 @@ void AppGimbalInit(void)
         .p0_att = GIMBAL_IMU_P0_ATT,
         .p0_bg = GIMBAL_IMU_P0_BG,
         .bias_est_disable = GIMBAL_IMU_BIAS_EST_DISABLE,
-        /* 1 = ESKF 写 CH1~CH19 标定数据（不自己发帧；app 末尾统一 VofaSend）；0 = 不写。 */
-        .vofa_enable = GIMBAL_IMU_VOFA_ENABLE,
     };
-    BSP_ASSERT_APP_CALL(BMI088KalmanEskfConfig(&bmi088_eskf, &eskf_cfg));
+    BSP_ASSERT_APP_CALL(LibImuEskfInit(&imu_eskf, &eskf_cfg));
 
     // ---- 6. 云台状态机：上电先「失能」，等 cmd 第一帧模式再换档 ----
     GimbalPostureInit(&posture);
@@ -553,8 +550,9 @@ void AppGimbalRun(float dt, uint64_t time_stamp)
      * 机械零位：chassis_gimbal_offset = 过洞左右最远读数的中点（robot_def.h）。 */
     gimbal_yaw_rel = Lib_Math_WrapAngleNegPIToPI((float)yaw_ctrl.data.position - chassis_gimbal_offset);
     // ---- 4. IMU 姿态：ESKF（标定/安装矩阵/姿态在模块内；drv 通信实例由 app 持有）----
-    BMI088KalmanEskfUpdate(&bmi088_eskf);
-    const BMI088KalmanEskf_Data_t eskf_data = BMI088KalmanEskfGetData(&bmi088_eskf);
+    const BMI088_Data_t sample = BMI088Read(&bmi088_imu, BMI088_READ_LATEST);
+    LibImuEskfUpdate(&imu_eskf, sample.gyro, sample.acc, BMI088GetTemperature(&bmi088_imu), sample.time_stamp_g);
+    const LibImuEskfData_s eskf_data = LibImuEskfGetData(&imu_eskf);
 
     gimbal_base_roll = eskf_data.euler.roll;
     gimbal_base_pitch = eskf_data.euler.pitch;
@@ -768,6 +766,19 @@ void AppGimbalRun(float dt, uint64_t time_stamp)
     GimbalRecordVofa(&pitchup_axis, &pitchup_state, &pitchup_data, pitchup_motor_setref, command_us, eskf_data.time_stamp_g);
 #elif VOFA_GIMBAL_AXIS == 2
     GimbalRecordVofa(&yaw_axis, &yaw_state, &yaw_data, yaw_motor_setref, command_us, eskf_data.time_stamp_g);
+#elif GIMBAL_IMU_VOFA_ENABLE
+    const float channels[] = {
+        eskf_data.euler.roll, eskf_data.euler.pitch, eskf_data.euler.yaw,
+        eskf_data.gyro_sensor[0], eskf_data.gyro_sensor[1], eskf_data.gyro_sensor[2],
+        eskf_data.acc_sensor[0], eskf_data.acc_sensor[1], eskf_data.acc_sensor[2],
+        eskf_data.dt * 1000.0f, eskf_data.yaw_rate, eskf_data.temperature,
+        eskf_data.bias[0], eskf_data.bias[1], eskf_data.bias[2],
+        eskf_data.quat.w, eskf_data.quat.x, eskf_data.quat.y, eskf_data.quat.z,
+    };
+    for (uint8_t index = 0u; index < sizeof(channels) / sizeof(channels[0]); ++index)
+    {
+        VofaSetChannel((uint8_t)(1u + index), channels[index]);
+    }
 #endif
 #if (VOFA_GIMBAL_AXIS != 0) || GIMBAL_IMU_VOFA_ENABLE
     VofaSend();

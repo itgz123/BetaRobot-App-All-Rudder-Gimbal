@@ -77,7 +77,8 @@ betarobot_use(
     DRV_SBUS                  # SBUS 遥控接收与解码
     DRV_DMMOTOR               # 达妙电机指令发送与反馈解析
     DRV_DJIMOTOR_BROADCAST    # DJI 电机分组广播控制与反馈解析
-    DRVLIB_BMI088_KALMAN_ESKF # BMI088 惯性测量与误差状态卡尔曼滤波姿态估计
+    DRV_BMI088
+    LIB_IMU_ESKF
     DRV_COMM                  # 通信收发与协议对接
     VOFA                      # VOFA+ JustFloat 串口遥测
 )

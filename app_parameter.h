@@ -230,7 +230,7 @@
 #define GIMBAL_IMU_POS_Y 0.0f
 #define GIMBAL_IMU_POS_Z 0.0f
 
-/* 预处理/ESKF：参数含义见 drvlib_bmi088_kalman_eskf.h；p0_* 的 0 表示用模块缺省 */
+/* 预处理/ESKF：参数含义见 lib_imu_eskf.h；p0_* 的 0 表示用模块缺省 */
 #define GIMBAL_IMU_TEMP_LPF_ALPHA 0.01f
 #define GIMBAL_IMU_DT_MAX GIMBAL_CTRL_DT_MAX_S
 #define GIMBAL_IMU_GYRO_GATE 1.5f
