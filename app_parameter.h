@@ -19,10 +19,10 @@
  *============================================*/
 /* 规划器速度、加速度、jerk 上限 (rad/s, rad/s², rad/s³)：满杆对应目标角速度。
  * TODO 数值是 half_rudder_gimbal 的整定起点，待全舵云台实车整定。 */
-#define pitch_speed 6.0f
+#define pitch_speed 3.0f
 #define pitch_acceleration 50.0f
 #define pitch_jerk 1000.0f
-#define yaw_speed 6.0f
+#define yaw_speed 3.0f
 #define yaw_acceleration 50.0f
 #define yaw_jerk 1000.0f
 
@@ -75,25 +75,30 @@
  * FRICTION_WIDTH 为 tanh 速度尺度 (rad/s)，填 0 时取符号函数极限；黏性系数单位 Nm·s/rad。
  * FF_DELAY_S 为实测执行器延迟 (s)，仅提前摩擦与惯量；与启动延时无关，0 不提前。
  * NOTCH 中心频率 (Hz)、品质因数 Q、衰减深度 (dB) 按实测共振填写，深度 0 旁路。 */
-/* 上 Pitch 正常运行，跟随 Cmd 世界角参考，串级 PID 叠加重力、位置查表摩擦和惯量前馈。 */
-#define PITCHUP_AXIS_FF_MASK AXIS_LITE_FF_ALL
+/* 上 Pitch 恢复 Cmd 串级跟踪。辨识 Yaw 时保持上 Pitch 水平、下 Pitch 直立。 */
+#define PITCHUP_AXIS_FF_MASK (AXIS_LITE_FF_GRAVITY | AXIS_LITE_FF_INERTIA | AXIS_LITE_FF_FRICTION)
 #define PITCHUP_AXIS_EXCITATION AXIS_LITE_EXC_EXTERNAL
 #define PITCHUP_AXIS_LOOP AXIS_PID_LITE_CASCADE
-/* 内部激励示例，装车后按实际行程和负载调整；CV 换向点和 JERK 两端点均为世界系角度 (rad)。 */
 #define PITCHUP_PULSE {.amplitude = 0.1f, .duration = 0.06f, .interval = 1.0f}
-/* CH14 = 1、2，分别对应 0.22、0.35 rad/s；各档先上行再下行，到下端切档循环。 */
-/* 基座水平、下 Pitch 直立时，两端各留 0.08 rad 换向余量，所有速度档共用同一角度区间。 */
+/* CV 和 JERK 共用 CH17 编码器区间 2.080～2.660 rad，在软件行程内两端各留 0.08 rad。换基座姿态无需改端点。 */
+#define PITCHUP_SCAN_MIN (pitchup_position_1 + 0.08f)
+#define PITCHUP_SCAN_MAX (pitchup_position_3 - 0.08f)
+/* 备用 CV 速度环：正向到上端换向，负向到下端换档。 */
 #define PITCHUP_CV                                                                                                                                             \
-    {.speeds = {0.22f, 0.35f},                                                                                                                                 \
-     .num_speeds = 2,                                                                                                                                          \
-     .limit_min = PITCH_POS_LIMIT_MIN + 0.08f,                                                                                                                 \
-     .limit_max = PITCH_POS_LIMIT_MAX - 0.08f}
-/* 仅选择 JERK 时，每次使能等待 5 s，先从实测世界角进场至 0.08 rad，再循环往返直至失能。
- * 开环端点只约束参考轨迹，实际位置可能漂移。测试前将上 Pitch 放在 0.08 rad 附近。 */
+    {.speeds = {0.15f, 0.22f, 0.32f, 0.45f, 0.60f}, .num_speeds = 5, .limit_min = PITCHUP_SCAN_MIN, .limit_max = PITCHUP_SCAN_MAX, .encoder_endpoints = true}
+/* 单独 JERK 沿用窄行程；BENCHMARK 使用完整软件行程，两者共用五档 V/A/J。 */
 #define PITCHUP_JERK                                                                                                                                           \
     {                                                                                                                                                          \
-        .position_min = 0.0f, .position_max = 0.08f, .hold_s = 1.0f, .num_levels = 1,                                                                          \
-        .levels = {{.vmax = 0.35f, .amax = 5.0f, .jmax = 100.0f, .cycles = 1}}                                                                                 \
+        .position_min = PITCHUP_SCAN_MIN,                                                                                                                      \
+        .position_max = PITCHUP_SCAN_MAX,                                                                                                                      \
+        .hold_s = 0.5f,                                                                                                                                        \
+        .num_levels = 5,                                                                                                                                       \
+        .encoder_endpoints = true,                                                                                                                             \
+        .levels = {{.vmax = 0.10f, .amax = 2.0f, .jmax = 40.0f, .cycles = 1},                                                                                  \
+                   {.vmax = 0.15f, .amax = 3.0f, .jmax = 60.0f, .cycles = 1},                                                                                  \
+                   {.vmax = 0.22f, .amax = 5.0f, .jmax = 100.0f, .cycles = 1},                                                                                 \
+                   {.vmax = 0.35f, .amax = 5.0f, .jmax = 100.0f, .cycles = 1},                                                                                 \
+                   {.vmax = 0.50f, .amax = 5.0f, .jmax = 100.0f, .cycles = 1}},                                                                                \
     }
 #define PITCHUP_CHIRP {.start_freq = 2.0f, .end_freq = 60.0f, .amplitude_start = 0.03f, .amplitude_end = 0.03f, .duration = 15.0f, .interval = 1.0f}
 #define PITCHUP_MULTISINE {.amplitude_start = 0.01f, .amplitude_end = 0.01f, .duration = 2.0f, .num_freqs = 6}
@@ -102,25 +107,34 @@
     {.start_freq = 1.5f, .freq_step = 1.0f, .amplitude_start = 0.12f, .amplitude_step = 0.0f, .duration = 4.0f, .interval = 0.5f, .num_freqs = 40}
 // #define PITCHUP_TORQUE_SINE_SWEEP
 //     {.start_freq = 1.5f, .freq_step = 1.0f, .amplitude_start = 0.35f, .amplitude_step = 0.0f, .duration = 4.0f, .interval = 0.5f, .num_freqs = 40}
+/* 等待结束时取实测世界角 p0，在 p0～p0+0.16 rad 往返。CH14 依次为 1.5、2.5、3.5 Hz，每档 20 s，循环至失能。
+ * 固定基座和 Yaw，下 Pitch 直立，建议 CH17 从约 2.18 rad 起步，避开 2.38 rad 附近的下行速度突变。 */
 #define PITCHUP_POSITION_SINE_SWEEP                                                                                                                            \
     {.start_freq = 1.5f, .freq_step = 1.0f, .amplitude_start = 0.08f, .amplitude_step = 0.0f, .duration = 20.0f, .interval = 0.0f, .num_freqs = 3}
 #define PITCHUP_SINE {.freq = 1.5f, .amplitude = 0.08f}
+/* BENCHMARK：在软件端点间扫描，再等分成 16 级双向移动，每级约 2.65°，停 0.5 s。
+ * 最后在水平零点附近做 ±0.04 rad 位置正弦，0.5～4 Hz 每档 12 s，间隔 0.5 s。 */
+#define PITCHUP_BENCHMARK_MIN pitchup_position_1
+#define PITCHUP_BENCHMARK_MAX pitchup_position_3
+#define PITCHUP_BENCHMARK {.step_count = 16, .step_hold_s = 0.5f, .sine_start = pitchup_position_2 - 0.04f}
+#define PITCHUP_BENCHMARK_SINE {.start_freq = 0.5f, .freq_step = 0.5f, .amplitude_start = 0.04f, .duration = 12.0f, .interval = 0.5f, .num_freqs = 8}
 #define PITCHUP_AXIS_GRAVITY 0.600466f
-#define PITCHUP_GRAVITY_OFFSET 0.337772f
+#define PITCHUP_GRAVITY_OFFSET 0.00922096f // 五姿态拟合相位 (rad)，与 pitchup_load.inc 的偏置配套
 #define PITCHUP_AXIS_INERTIA 0.015f
 #define PITCHUP_FRICTION_WIDTH 0.03f // 与 pitchup_load.inc 配套的 tanh 速度尺度 (rad/s)
 /* 有效查表时用表内偏置及库仑幅值，以下固定库仑值仅在无表或编码器角无效时使用。 */
-#define PITCHUP_FRICTION_COULOMB_POS 0.243177f
-#define PITCHUP_FRICTION_COULOMB_NEG 0.243177f
-#define PITCHUP_FRICTION_VISCOUS_POS 0.0f
-#define PITCHUP_FRICTION_VISCOUS_NEG 0.0f
+#define PITCHUP_FRICTION_COULOMB_POS 0.39f
+#define PITCHUP_FRICTION_COULOMB_NEG 0.39f
+#define PITCHUP_FRICTION_VISCOUS_POS 0.04f
+#define PITCHUP_FRICTION_VISCOUS_NEG 0.04f
+// #define PITCHUP_FRICTION_WIDTH 0.03f
 #define PITCHUP_FF_DELAY_S 0.0f
 #define PITCHUP_NOTCH {.sample_hz = 1000.0f / GIMBAL_FREQ_MS, .frequency_hz = 0.0f, .quality = 0.0f, .depth_db = 0.0f}
 #define PITCHUP_POS_KP 30.0f
 #define PITCHUP_VEL_KP 1.0f
 #define PITCHUP_VEL_KI 2.0f
 #define PITCHUP_VEL_KAW 2.0f      // 速度 PID / LQI 最终力矩反算增益 (1/s)，0 只做条件积分
-#define PITCHUP_VEL_I_LIMIT 0.50f // 积分限幅 (Nm)
+#define PITCHUP_VEL_I_LIMIT 1.00f // 积分限幅 (Nm)
 /* 切换 AXIS_LOOP 到 LQR/LQI 时，只在初始化根据本轴惯量和控制周期求 K。以下为未上车验证的初始权重。 */
 #define PITCHUP_LQR_Q_POSITION 900.0f
 #define PITCHUP_LQR_Q_SPEED 0.1f
@@ -138,13 +152,13 @@
 /* 姿态过渡角速度 (rad/s)：下 pitch 的速度环给定；上 pitch 位置设定的限速与前馈 */
 #define GIMBAL_POSTURE_SLEW_RATE 2.0f
 
-/* Yaw 正常运行，跟随 Cmd 世界系航向，位置误差归一化到 ±π。 */
-#define YAW_AXIS_FF_MASK AXIS_LITE_FF_ALL
+/* Yaw 闭环频响：底盘固定，下 Pitch 直立、上 Pitch 水平。等待结束后锁定当前航向，独立注入力矩。 */
+#define YAW_AXIS_FF_MASK (AXIS_LITE_FF_FRICTION | AXIS_LITE_FF_INERTIA)
 #define YAW_AXIS_EXCITATION AXIS_LITE_EXC_EXTERNAL
 #define YAW_AXIS_LOOP AXIS_PID_LITE_CASCADE
-/* 内部激励示例，CV 按实测单向累计圈数换向。 */
 #define YAW_PULSE {.amplitude = 0.1f, .duration = 0.06f, .interval = 1.0f}
-#define YAW_CV {.speeds = {0.10f, 0.20f, 0.30f}, .num_speeds = 3, .wrap_mode = 1, .turns = 0.5f}
+/* 按 IMU 实测航向累计行程，每档正转 720° 再反转 720°。先取中高速平台拟合库仑和黏性，最后两档观察低速爬行。 */
+#define YAW_CV {.speeds = {0.30f, 0.50f, 0.80f, 1.20f, 0.16f, 0.08f}, .num_speeds = 6, .wrap_mode = 1, .turns = 2.0f}
 #define YAW_JERK                                                                                                                                               \
     {                                                                                                                                                          \
         .position_min = -0.25f, .position_max = 0.25f, .hold_s = 0.5f, .num_levels = 3,                                                                        \
@@ -155,20 +169,42 @@
 #define YAW_CHIRP {.start_freq = 2.0f, .end_freq = 60.0f, .amplitude_start = 0.03f, .amplitude_end = 0.03f, .duration = 15.0f, .interval = 1.0f}
 #define YAW_MULTISINE {.amplitude_start = 0.01f, .amplitude_end = 0.01f, .duration = 2.0f, .num_freqs = 6}
 // 逐档力矩振幅用 Nm，位置振幅用 rad。频率或振幅步进为 0 时保持该量不变。
+/* CH12 为 0.50 N·m 正弦注入，CH14 为 1～50 Hz，间隔为 0。每轮 275 s，循环到失能。
+ * 固定目标时参考速度、加速度均为 0，CH9/10 为 0。用 main.py 23 看环路裕度，10 看执行器响应。 */
 #define YAW_TORQUE_SINE_SWEEP                                                                                                                                  \
-    {.start_freq = 2.0f, .freq_step = 2.0f, .amplitude_start = 0.03f, .amplitude_step = 0.0f, .duration = 3.0f, .interval = 0.5f, .num_freqs = 10}
+    {.start_freq = 1.0f, .freq_step = 1.0f, .amplitude_start = 0.50f, .amplitude_step = 0.0f, .duration = 5.0f, .interval = 0.5f, .num_freqs = 50}
+/* 使能等待 5 s 后取当前航向 p0，参考在 p0 到 p0 + 0.16 rad 之间往返。
+ * CH14 依次为 1.5、2.5、3.5 Hz，每档 20 s，循环到失能。录波分析用 main.py 08。 */
 #define YAW_POSITION_SINE_SWEEP                                                                                                                                \
     {.start_freq = 1.5f, .freq_step = 1.0f, .amplitude_start = 0.08f, .amplitude_step = 0.0f, .duration = 20.0f, .interval = 0.0f, .num_freqs = 3}
+/* BENCHMARK 用 IMU 世界航向，等待结束后从当前航向进场到 +0.37 rad。
+ * 与上 Pitch 同行程、同五档 V/A/J。每档往返一次，再双向各走 16 步，最后绕 0 rad 扫频。 */
+#define YAW_BENCHMARK_JERK                                                                                                                                     \
+    {                                                                                                                                                          \
+        .position_min = -0.37f,                                                                                                                                \
+        .position_max = 0.37f,                                                                                                                                 \
+        .hold_s = 0.5f,                                                                                                                                        \
+        .num_levels = 5,                                                                                                                                       \
+        .encoder_endpoints = false,                                                                                                                            \
+        .levels = {{.vmax = 0.10f, .amax = 2.0f, .jmax = 40.0f, .cycles = 1},                                                                                  \
+                   {.vmax = 0.15f, .amax = 3.0f, .jmax = 60.0f, .cycles = 1},                                                                                  \
+                   {.vmax = 0.22f, .amax = 5.0f, .jmax = 100.0f, .cycles = 1},                                                                                 \
+                   {.vmax = 0.35f, .amax = 5.0f, .jmax = 100.0f, .cycles = 1},                                                                                 \
+                   {.vmax = 0.50f, .amax = 5.0f, .jmax = 100.0f, .cycles = 1}},                                                                                \
+    }
+#define YAW_BENCHMARK {.step_count = 16, .step_hold_s = 0.5f, .sine_start = -0.04f}
+#define YAW_BENCHMARK_SINE {.start_freq = 0.5f, .freq_step = 0.5f, .amplitude_start = 0.04f, .duration = 12.0f, .interval = 0.5f, .num_freqs = 8}
 #define YAW_TUNE_FREQ_HZ 2.0f // 正弦频率 (Hz)
 #define YAW_TUNE_AMP_RAD 0.2f // 正弦幅值 (rad)，从等待结束实测角向正方向运动 2 倍幅值
 #define YAW_AXIS_GRAVITY 0.0f // yaw 无重力
 #define YAW_GRAVITY_OFFSET 0.0f
-#define YAW_AXIS_INERTIA 0.024f
-#define YAW_FRICTION_WIDTH 0.0f
-#define YAW_FRICTION_COULOMB_POS 0.0f
-#define YAW_FRICTION_COULOMB_NEG 0.0f
-#define YAW_FRICTION_VISCOUS_POS 0.0f
-#define YAW_FRICTION_VISCOUS_NEG 0.0f
+#define YAW_AXIS_INERTIA 0.0195f
+/* 26-12-27-gimbal/yaw/f.csv 前四档拟合，正反向系数均填正幅值，方向由参考速度决定。 */
+#define YAW_FRICTION_WIDTH 0.03f // tanh 过渡宽度试验值 (rad/s)，待低速辨识
+#define YAW_FRICTION_COULOMB_POS 0.24673f
+#define YAW_FRICTION_COULOMB_NEG 0.29381f
+#define YAW_FRICTION_VISCOUS_POS 0.01736f
+#define YAW_FRICTION_VISCOUS_NEG 0.03079f
 #define YAW_FF_DELAY_S 0.0f
 #define YAW_NOTCH {.sample_hz = 1000.0f / GIMBAL_FREQ_MS, .frequency_hz = 0.0f, .quality = 0.0f, .depth_db = 0.0f}
 #define YAW_POS_KP 25.0f

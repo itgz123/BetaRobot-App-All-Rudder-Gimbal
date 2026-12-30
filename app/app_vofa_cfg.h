@@ -7,7 +7,7 @@
 #define VOFA_MODE_SHOOT 4
 
 #ifndef VOFA_MODE
-#define VOFA_MODE VOFA_MODE_PITCH
+#define VOFA_MODE VOFA_MODE_YAW
 #endif
 
 #define VOFA_UART UART_10

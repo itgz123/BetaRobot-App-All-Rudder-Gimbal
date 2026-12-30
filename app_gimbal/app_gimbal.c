@@ -39,8 +39,8 @@ DRV_DMMOTOR_INSTANCE_DEF(pitchup_motor); // 上 pitch：DM 电机驱动
 LIB_MOTOR_INSTANCE_DEF(pitchup_ctrl);    // 上 pitch：反馈后处理
 static AxisPidLiteInstance pitchup_axis; // 上 pitch：轴控
 
-/* 五档 JERK 辨识的 load_table_003.csv，按 CH17 原始编码器角查表。
- * 偏置按当前重力模型扣除后估计，库仑幅值与 PITCHUP_FRICTION_WIDTH = 0.03 rad/s 配套。 */
+/* 张紧后五姿态 JERK 联合辨识，来源为 gf_五姿态分析/candidate_table.csv。
+ * 按 CH17 在 2.105～2.635 rad 内插值，区间外沿用最近节点。偏置与 PITCHUP_GRAVITY_OFFSET 配套。 */
 static const AxisLiteLoadPoint_s pitchup_load[] = {
 #include "pitchup_load.inc"
 };
@@ -340,6 +340,14 @@ void AppGimbalInit(void)
             },
         .dt_max = GIMBAL_CTRL_DT_MAX_S,
     };
+    /* 组合激励复用五档 JERK 的运动约束，单独指定全软件行程和视觉跟踪的正弦频点。 */
+    if (pitchup_axis_cfg.excitation == AXIS_LITE_EXC_BENCHMARK)
+    {
+        pitchup_axis_cfg.jerk_params.position_min = PITCHUP_BENCHMARK_MIN;
+        pitchup_axis_cfg.jerk_params.position_max = PITCHUP_BENCHMARK_MAX;
+        pitchup_axis_cfg.benchmark_params = (AxisLiteBenchmarkParam_s)PITCHUP_BENCHMARK;
+        pitchup_axis_cfg.sine_sweep_params = (SineSweepParam_s)PITCHUP_BENCHMARK_SINE;
+    }
     BSP_ASSERT_APP_CALL(AxisPidLiteInit(&pitchup_axis, &pitchup_axis_cfg));
 
     AxisPidLite_Init_Config_s yaw_axis_cfg = {
@@ -396,6 +404,12 @@ void AppGimbalInit(void)
         .error_normalize_enable = 1,
         .dt_max = GIMBAL_CTRL_DT_MAX_S,
     };
+    if (yaw_axis_cfg.excitation == AXIS_LITE_EXC_BENCHMARK)
+    {
+        yaw_axis_cfg.jerk_params = (AxisLiteJerkParam_s)YAW_BENCHMARK_JERK;
+        yaw_axis_cfg.benchmark_params = (AxisLiteBenchmarkParam_s)YAW_BENCHMARK;
+        yaw_axis_cfg.sine_sweep_params = (SineSweepParam_s)YAW_BENCHMARK_SINE;
+    }
     BSP_ASSERT_APP_CALL(AxisPidLiteInit(&yaw_axis, &yaw_axis_cfg));
 
     // ---- 4.5 IMU：BMI088 通信（app 直接 Register/Config，ESKF 只读不碰硬件）----
